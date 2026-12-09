@@ -9934,7 +9934,13 @@ document.addEventListener('click', (e)=>{
 //   · 톨 도로 버튼: M_Tolls 시트(없으면 기본 목록). 금액이 등록된 톨은 차량 크기(21·25 / 40·50)에 맞는 금액을 톨비에 더함
 //   · 내가 자주 쓴 톨: 리포트 저장 때 (경로+금액+차량크기)를 이 폰에 기억 → 많이 쓴 순으로 버튼 표시
 const _TOLL_DEFAULT = ['Harbour Bridge','Harbour Tunnel','ED','CCT','LCT','M2','NorthConnex','M7','M5 SW','M5 East','M4','M8'];
-function _tollSize(){ const n = parseInt(getSeatsFromShift()) || 0; return n >= 40 ? 'L' : 'S'; }
+// ★ 2026-12-09: 무조건 대형(40·50인승) 톨 요금을 쓰는 차량 — 요청 인승·차량 인승과 관계없이 'L'
+//   (백엔드 Code.js _TOLL_FORCE_LARGE와 같게 유지). 차량을 더하려면 이 목록에 번호판 추가.
+const _TOLL_FORCE_LARGE = ['TV859C'];
+function _tollSize(){
+  try { const rg = String(getCurrentRego()||'').toUpperCase().replace(/[^A-Z0-9]/g,''); if (rg && _TOLL_FORCE_LARGE.indexOf(rg) >= 0) return 'L'; } catch(e) {}
+  const n = parseInt(getSeatsFromShift()) || 0; return n >= 40 ? 'L' : 'S';
+}
 function _tollHasTrailer(){ return (parseFloat(document.getElementById('f-trailer')?.value||0) || 0) > 0; }
 function _tollRecentKey(){ return _tollSize() + (_tollHasTrailer() ? 'T' : ''); }   // 트레일러 운행은 따로 기억
 function _tollRoads(){
