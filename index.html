@@ -8510,6 +8510,7 @@ async function loadEOSFromGAS(driverName) {
         dailyReports:  r.Daily_Reports || '',
         remarks:       r.Remarks || '',
         signature:     r.Signature || '',
+        _hasSig:       !!r._hasSig,   // ★ 2026-12-13 서명은 목록에서 빠짐 → PDF 열 때 받아옴
         driver:        r.Driver || '',
         _row:          r._row || r._rowIndex || ''
       }))
@@ -8665,10 +8666,13 @@ function openShiftHistoryPdf(idx) {
 }
 
 // ★ GAS 데이터로 PDF 생성 (다른 기기에서 완료된 시프트)
-function openShiftHistoryPdfFromGAS(gasIdx) {
+async function openShiftHistoryPdfFromGAS(gasIdx) {
   const eosList = window._eosListForPdf || [];
   const eos = eosList[gasIdx];
   if (!eos) { showToast('리포트를 찾을 수 없습니다', 'error'); return; }
+  if (!eos.signature && eos._hasSig && eos._row) {   // ★ 2026-12-13 서명 on-demand
+    try { eos.signature = await _fetchSignature('End_of_Shift', eos._row); } catch(e) {}
+  }
   const shift = buildShiftFromGAS(eos);
   openShiftReport(shift, 'eos');
 }
