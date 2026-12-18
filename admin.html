@@ -6685,6 +6685,12 @@ async function rH(q=''){
 }
 
 // ─── Trailer Master 렌더 ───
+// ★ 트레일러 목록(rT)용 — 원래 rDash() 안에만 있어서 rT에서 ReferenceError 발생
+function fmtDays(days, dateStr){
+  const datePart = dateStr ? ' [' + fmtDate(dateStr) + ']' : '';
+  if(days<0)return'Expired (만료됨)' + datePart;
+  return days+' days ('+days+'일 남음)' + datePart;
+}
 async function rT(q=''){
   // 마스터 동기화 (이미 다른 시트들은 syncHotels에서 같이 처리되니 재진입 시 sync 생략)
   const list = DB.T.filter(t => !q || t.Trailer_Number?.toLowerCase().includes(q.toLowerCase()) || t.Owner?.toLowerCase().includes(q.toLowerCase()));
@@ -9297,7 +9303,8 @@ function _smRebuildDays(){
           //   - 10시간 코스: 09:00 ~ 19:00
           //   - 그 외: 09:00 ~ MAX HOUR + 8pm 캡
           //   공항 슬롯은 별도 처리되므로 제외
-          _schAutoFillTimesFromCourse(i, k);
+          // ★ 미정의 함수 가드 — 없으면 시간 자동 채움만 건너뛰고 화면 갱신은 계속
+          if(typeof _schAutoFillTimesFromCourse === 'function') _schAutoFillTimesFromCourse(i, k);
           _smRebuildDays();
         },
         onClear: () => { _schDays[i].slots[k].course = ''; }
@@ -14540,8 +14547,8 @@ function renderSettleDashboard() {
           <div style="font-size:13px;font-weight:800;color:#fcd34d;">+$${sNight.toLocaleString()}</div>
         </div>` : ''}
         <div style="border-top:1px solid rgba(255,255,255,.2);margin-top:8px;padding-top:8px;display:flex;gap:8px;justify-content:flex-end;">
-          <button onclick="previewSubSettlement('${escH(sub)}')" style="background:rgba(255,255,255,.2);border:1px solid rgba(255,255,255,.4);color:white;padding:5px 12px;border-radius:6px;font-size:11px;font-weight:700;cursor:pointer;">📄 정산서</button>
-          <button onclick="emailSubSettlement('${escH(sub)}')" style="background:rgba(255,255,255,.2);border:1px solid rgba(255,255,255,.4);color:white;padding:5px 12px;border-radius:6px;font-size:11px;font-weight:700;cursor:pointer;">✉️ 발송</button>
+          <button onclick="previewSubSettlement('${esc(sub)}')" style="background:rgba(255,255,255,.2);border:1px solid rgba(255,255,255,.4);color:white;padding:5px 12px;border-radius:6px;font-size:11px;font-weight:700;cursor:pointer;">📄 정산서</button>
+          <button onclick="emailSubSettlement('${esc(sub)}')" style="background:rgba(255,255,255,.2);border:1px solid rgba(255,255,255,.4);color:white;padding:5px 12px;border-radius:6px;font-size:11px;font-weight:700;cursor:pointer;">✉️ 발송</button>
         </div>
       </div>
 
@@ -15054,7 +15061,7 @@ async function syncLedgerEntryToSheet(entry, rowIndex){
       const json=await res.json();
       return json.row; // 새 rowIndex 반환
     }
-  }catch(e){ _fail();console.warn('Ledger sync 실패:',e);}
+  }catch(e){ console.warn('Ledger sync 실패:',e);}
 }
 
 async function deleteLedgerEntryFromSheet(rowIndex){
@@ -20713,7 +20720,7 @@ function _getMonday(dateStr) {
   const day = d.getDay();
   const diff = day === 0 ? -6 : 1 - day;
   d.setDate(d.getDate() + diff);
-  return d.toISOString().slice(0,10);
+  return toLocalISO(d);   // ★ toISOString은 UTC라 시드니에서 하루 밀림
 }
 
 function _weekLabel(monISO) {
@@ -22799,7 +22806,7 @@ function _showWageSelectorModal(driverName, weeks){
         </div>
         <div style="display:flex;gap:8px;align-items:center;margin-top:6px;">
           <label style="font-size:11px;color:var(--t3);flex:1;">지급일</label>
-          <input id="wages-payment-date" type="date" value="${(new Date()).toISOString().slice(0,10)}" style="padding:6px;border:1px solid var(--bd);border-radius:6px;font-size:12px;">
+          <input id="wages-payment-date" type="date" value="${toLocalISO(new Date())}" style="padding:6px;border:1px solid var(--bd);border-radius:6px;font-size:12px;">
         </div>
         <div style="display:flex;gap:8px;align-items:center;margin-top:6px;">
           <label style="font-size:11px;color:var(--t3);flex:1;">메모</label>
@@ -22842,7 +22849,7 @@ async function _submitWagePayment(driverName){
   if(!cbs.length){ _unlockBtn(_g); toast('선택된 주가 없습니다','er'); return; }
   const totalAmt = parseFloat(overlay.querySelector('#wages-payment-amount').value)||0;
   if(totalAmt <= 0){ _unlockBtn(_g); toast('지급액을 입력하세요','er'); return; }
-  const paymentDate = overlay.querySelector('#wages-payment-date').value || (new Date()).toISOString().slice(0,10);
+  const paymentDate = overlay.querySelector('#wages-payment-date').value || toLocalISO(new Date());
   const note = (overlay.querySelector('#wages-payment-note').value || '').trim();
 
   // 선택된 주들에 비례 분배 (조정된 totalAmt 기준)
@@ -26378,7 +26385,7 @@ function renderInvPreview(rows, agency, from, to) {
       return header + `<tr style="border-bottom:1px solid var(--bd);${exclStyle}" data-inv-row="${ri}">
         <td style="padding:6px;white-space:nowrap;vertical-align:top;">
           ${fmtDate(r._iso)}
-          ${_invEditMode ? `<div style="margin-top:3px;display:flex;gap:2px;flex-wrap:wrap;"><button onclick="_toggleInvExclude('${escH(rowKey)}','${escH(agency)}','${from}','${to}')" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid ${excl?'#86efac':'#fecaca'};background:${excl?'#f0fdf4':'#fef2f2'};color:${excl?'#166534':'#ef4444'};cursor:pointer;">${excl?'포함':'제외'}</button>${r._manual && r._manualId ? `<button onclick="openInvItemModal('${escH(r._manualId)}')" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid #c4b5fd;background:#f5f3ff;color:#6d28d9;cursor:pointer;">✏️</button><button onclick="deleteInvItem('${escH(r._manualId)}')" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid #fecaca;background:#fef2f2;color:#ef4444;cursor:pointer;">🗑</button>` : `<button onclick="_editInvRowAsManual(${ri})" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid #c4b5fd;background:#f5f3ff;color:#6d28d9;cursor:pointer;">✏️</button><button onclick="_deleteInvRow('${escH(rowKey)}','${escH(agency)}','${from}','${to}')" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid #fecaca;background:#fef2f2;color:#ef4444;cursor:pointer;">🗑</button>`}</div>` : ''}
+          ${_invEditMode ? `<div style="margin-top:3px;display:flex;gap:2px;flex-wrap:wrap;"><button onclick="_toggleInvExclude('${esc(rowKey)}','${esc(agency)}','${from}','${to}')" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid ${excl?'#86efac':'#fecaca'};background:${excl?'#f0fdf4':'#fef2f2'};color:${excl?'#166534':'#ef4444'};cursor:pointer;">${excl?'포함':'제외'}</button>${r._manual && r._manualId ? `<button onclick="openInvItemModal('${escH(r._manualId)}')" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid #c4b5fd;background:#f5f3ff;color:#6d28d9;cursor:pointer;">✏️</button><button onclick="deleteInvItem('${escH(r._manualId)}')" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid #fecaca;background:#fef2f2;color:#ef4444;cursor:pointer;">🗑</button>` : `<button onclick="_editInvRowAsManual(${ri})" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid #c4b5fd;background:#f5f3ff;color:#6d28d9;cursor:pointer;">✏️</button><button onclick="_deleteInvRow('${esc(rowKey)}','${esc(agency)}','${from}','${to}')" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid #fecaca;background:#fef2f2;color:#ef4444;cursor:pointer;">🗑</button>`}</div>` : ''}
         </td>
         <td style="padding:6px;vertical-align:top;">
           ${r.Tour_Code ? `<div style="font-family:monospace;font-size:10px;color:var(--ac);font-weight:700;">${escH(r.Tour_Code)}</div>` : ''}
@@ -26390,9 +26397,9 @@ function renderInvPreview(rows, agency, from, to) {
           ${r.Pickup||r.Dropoff ? `<div style="font-size:10px;color:var(--ac);margin-top:1px;">📍 ${escH(r.Pickup||'—')} → ${escH(r.Dropoff||'—')}</div>` : ''}
         </td>
         ${_invEditMode && !excl ? `
-        <td style="padding:4px 2px;text-align:right;vertical-align:top;"><input type="number" value="${oBase}" step="1" style="width:60px;text-align:right;font-size:11px;padding:3px 4px;border:1px solid var(--bd);border-radius:8px;background:var(--sf);" onchange="_setInvOverride('${escH(rowKey)}','base',this.value,'${escH(agency)}','${from}','${to}')"></td>
-        <td style="padding:4px 2px;text-align:right;vertical-align:top;"><input type="number" value="${oOT}" step="1" style="width:50px;text-align:right;font-size:11px;padding:3px 4px;border:1px solid var(--bd);border-radius:8px;background:var(--sf);" onchange="_setInvOverride('${escH(rowKey)}','ot',this.value,'${escH(agency)}','${from}','${to}')"></td>
-        <td style="padding:4px 2px;text-align:right;vertical-align:top;"><input type="number" value="${oExtra}" step="1" style="width:50px;text-align:right;font-size:11px;padding:3px 4px;border:1px solid var(--bd);border-radius:8px;background:var(--sf);" onchange="_setInvOverride('${escH(rowKey)}','extra',this.value,'${escH(agency)}','${from}','${to}')"></td>
+        <td style="padding:4px 2px;text-align:right;vertical-align:top;"><input type="number" value="${oBase}" step="1" style="width:60px;text-align:right;font-size:11px;padding:3px 4px;border:1px solid var(--bd);border-radius:8px;background:var(--sf);" onchange="_setInvOverride('${esc(rowKey)}','base',this.value,'${esc(agency)}','${from}','${to}')"></td>
+        <td style="padding:4px 2px;text-align:right;vertical-align:top;"><input type="number" value="${oOT}" step="1" style="width:50px;text-align:right;font-size:11px;padding:3px 4px;border:1px solid var(--bd);border-radius:8px;background:var(--sf);" onchange="_setInvOverride('${esc(rowKey)}','ot',this.value,'${esc(agency)}','${from}','${to}')"></td>
+        <td style="padding:4px 2px;text-align:right;vertical-align:top;"><input type="number" value="${oExtra}" step="1" style="width:50px;text-align:right;font-size:11px;padding:3px 4px;border:1px solid var(--bd);border-radius:8px;background:var(--sf);" onchange="_setInvOverride('${esc(rowKey)}','extra',this.value,'${esc(agency)}','${from}','${to}')"></td>
         ` : `
         <td style="padding:6px;text-align:right;white-space:nowrap;">$${oBase.toLocaleString()}</td>
         <td style="padding:6px;text-align:right;white-space:nowrap;vertical-align:top;">
@@ -27167,7 +27174,7 @@ function _showPaymentReceiptConfirm(txnRow){
 
   // 같은 여행사의 미납 인보이스 목록 (이번 건 포함, 잔액 > 0)
   const terms = (typeof getPaymentTermsForAgency==='function') ? getPaymentTermsForAgency(agency) : 14;
-  const todayISO = new Date().toISOString().slice(0,10);
+  const todayISO = toLocalISO(new Date());
   const unpaid = (_invHistoryCache||[])
     .filter(inv => {
       if(String(inv.Agency||'').trim().toLowerCase() !== agency.toLowerCase()) return false;
@@ -27183,8 +27190,8 @@ function _showPaymentReceiptConfirm(txnRow){
       const issuedISO = (typeof parseToISO==='function') ? parseToISO(inv.IssuedDate||'') : '';
       let dueISO = '';
       if(issuedISO){
-        const d = new Date(issuedISO); d.setDate(d.getDate()+terms);
-        dueISO = d.toISOString().slice(0,10);
+        const d = new Date(String(issuedISO).slice(0,10)+'T00:00:00'); d.setDate(d.getDate()+terms);
+        dueISO = toLocalISO(d);   // ★ 서머타임 경계에서 하루 빠지던 문제
       }
       return { invNum: inv.InvNumber||'', issuedISO, dueISO, total, paid, bal,
                overdue: dueISO && dueISO < todayISO };
@@ -27495,7 +27502,7 @@ async function generateDraftInvoices(force=false){
     });
 
     // 5. 종료된 일정 검출 (오늘 기준)
-    const todayISO = new Date().toISOString().slice(0,10);
+    const todayISO = toLocalISO(new Date());
     const endedSchedules = _schCache.filter(s => {
       const status = String(s.Status||'scheduled').toLowerCase();
       // 이미 발행/결제된 일정은 제외
@@ -27730,7 +27737,7 @@ function renderInvHistory() {
     const day = d.getDay(); // 0=Sun,1=Mon,...
     const diff = day === 0 ? -6 : 1 - day; // 월요일까지의 차이
     d.setDate(d.getDate() + diff);
-    const monISO = d.toISOString().slice(0,10); // 주 시작 월요일
+    const monISO = toLocalISO(d); // 주 시작 월요일 (★ 로컬 날짜)
     if(!weekMap[monISO]) weekMap[monISO]=[];
     weekMap[monISO].push(inv);
   });
@@ -28460,7 +28467,7 @@ async function markAsSent(invNumber) {
     toast('✉️ ' + invNumber + ' 발송완료 표시','ok');
     _invHistoryCache = null;
     await loadInvHistory(true);
-  } catch(e) { _fail(); toast('⚠️ 상태 변경 실패: ' + e.message, 'er'); }
+  } catch(e) { toast('⚠️ 상태 변경 실패: ' + e.message, 'er'); }
 }
 
 async function updateInvStatus(invNumber, status, field) {
@@ -31086,7 +31093,7 @@ async function clearDREtc(rowIdx){
     const data = await res.json();
     if(!data.ok) throw new Error(data.error||'서버 오류');
     toast('ETC 삭제 완료','ok');
-    _drCache = null; renderDailyReports();
+    _drCache = null; loadDR(true);   // ★ renderDailyReports는 없는 함수였음
   } catch(e){ toast('ETC 삭제 실패: '+e.message,'er'); }
 }
 
@@ -32097,7 +32104,7 @@ function _refreshWageView(){
     if (balDetailModal && balDetailModal.style.display !== 'none' && typeof renderBalDetail === 'function') {
       renderBalDetail();
     }
-  } catch(e){ _fail(); console.warn('[_refreshWageView] balance sync:', e); }
+  } catch(e){ console.warn('[_refreshWageView] balance sync:', e); }
 }
 
 async function saveWageEntry(){
@@ -33768,7 +33775,7 @@ async function _applyAdminBundle(bundle){
     ESafety_Date:r.ESafety_Date||r.HVIS_Date||'',  // 이전 HVIS_Date 호환
     Notes:String(r.Notes||'').trim(),
     Active:String(r.Active||'Y').trim(),
-    Rental_Fee:Number(r.Rental_Fee)||30  // ★ 사용료 ($/회), 미설정 시 기본 30
+    Rental_Fee:(r.Rental_Fee===''||r.Rental_Fee==null||isNaN(Number(r.Rental_Fee)))?30:Number(r.Rental_Fee)  // ★ 사용료 ($/회), 빈칸만 기본 30 (0 허용)
   })).filter(r=>r.Trailer_Number);
   // ── M_PriceClient → DB.PC ──
   if(d.M_PriceClient?.length){
@@ -34524,7 +34531,7 @@ async function apiDeleteMaster(sheetName, rowIndex){
       window._psLastSync=0;
       syncSub().then(()=>{ if(ST.subTab==='rates') rSub(); });
     }
-  } catch(e){ _fail(); console.error('apiDeleteMaster error:', e); }
+  } catch(e){ console.error('apiDeleteMaster error:', e); }
 }
 
 async function savePCToSheets(){
@@ -35746,20 +35753,29 @@ async function toggleRosterCell(driver, dateISO, currentStatus){
 
   // 즉시 UI 업데이트 (낙관적)
   const existingIdx = _rosterData.findIndex(r=>r.Driver===driver && r.Date===dateISO);
+  const _prevStatus = existingIdx >= 0 ? _rosterData[existingIdx].Status : null;
   if(existingIdx >= 0) _rosterData[existingIdx].Status = nextStatus;
   else _rosterData.push({Driver:driver, Date:dateISO, Status:nextStatus});
   renderLeaveAvailGrid();
+  // ★ 저장 실패 시 화면 원복 (낙관적 업데이트 되돌리기)
+  const _revertRoster = (msg) => {
+    const i2 = _rosterData.findIndex(r=>r.Driver===driver && r.Date===dateISO);
+    if(i2 >= 0){ if(_prevStatus === null) _rosterData.splice(i2,1); else _rosterData[i2].Status = _prevStatus; }
+    renderLeaveAvailGrid();
+    toast('⚠️ 근무표 저장 실패: ' + msg, 'er');
+  };
 
   // 서버에 저장
   try{
     const res = await fetch(APPS_SCRIPT_URL, {
       method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({action:'update_roster_cell', driver, date:dateISO, status:nextStatus, _user:_currentUser||'admin'})
+      headers:{'Content-Type':'text/plain'},   // ★ application/json은 CORS preflight로 GAS에서 차단됨
+      redirect:'follow',
+      body:JSON.stringify({action:'update_roster_cell', driver, date:dateISO, status:nextStatus, _user:(typeof getAdminUser==='function'?getAdminUser():'admin')})   // ★ _currentUser는 미정의 변수였음
     });
     const json = await res.json();
-    if(!json?.ok) console.warn('updateRosterCell failed:', json?.error);
-  }catch(e){ console.warn('toggleRosterCell error:', e); }
+    if(!json?.ok){ console.warn('updateRosterCell failed:', json?.error); _revertRoster(json?.error||'서버 오류'); }
+  }catch(e){ console.warn('toggleRosterCell error:', e); _revertRoster(e.message||String(e)); }
 }
 
 function setLeaveFilter(f){
@@ -36421,11 +36437,11 @@ function initQuotation() {
       '<option value="__custom__">✏️ 직접 입력...</option>';
   }
   if (!document.getElementById('quo-date')?.value) {
-    document.getElementById('quo-date').value = new Date().toISOString().slice(0,10);
+    document.getElementById('quo-date').value = toLocalISO(new Date());
   }
   if (!document.getElementById('quo-valid')?.value) {
     const d = new Date(); d.setDate(d.getDate()+30);
-    document.getElementById('quo-valid').value = d.toISOString().slice(0,10);
+    document.getElementById('quo-valid').value = toLocalISO(d);
   }
   _quoLoadItems();
   renderQuoItemList();
@@ -37395,7 +37411,7 @@ function renderWeeklyPayroll(){
       ? '🚐 \uCC28\uC8FC \uC9C1\uC811 \uC9C0\uAE09'
       : (isPaid ? '✅ \uC790\uC0AC \uC815\uC0B0\uC644\uB8CC' : '💰 \uC790\uC0AC \uC9C0\uAE09\uD544\uC694');
 
-    return `<div style="background:${bg};border:1px solid ${bc}22;border-left:4px solid ${bc};border-radius:10px;padding:12px 14px;margin-bottom:8px;cursor:pointer;" onclick="selectWageDriver('${escH(d.drv)}','${mon}')">
+    return `<div style="background:${bg};border:1px solid ${bc}22;border-left:4px solid ${bc};border-radius:10px;padding:12px 14px;margin-bottom:8px;cursor:pointer;" onclick="selectWageDriver('${esc(d.drv)}','${mon}')">
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <div style="flex:1;">
           <div style="font-size:14px;font-weight:800;color:var(--t1);">${escH(d.drv)}</div>
