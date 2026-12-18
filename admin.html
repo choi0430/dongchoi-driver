@@ -4,6 +4,44 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><!-- ★ 2026-12-18 viewport-fit=cover: 폰 상태바·하단 제스처바 영역을 safe-area로 피함 -->
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<script>
+/* ★ 2026-12-18 safe-area 보정: 안드로이드(특히 Android 15 / 삼성)에서 화면이 상태바·제스처바 밑까지 그려지는데
+   브라우저가 env(safe-area-inset-*)를 0으로 주는 경우 → 자동 추정 여백 적용.
+   수동 보정: 주소 뒤에 ?pad=상단,하단 (예: ?pad=40,30) → 이 기기에 저장 / ?pad=0 → 해제(자동) */
+(function(){
+  var KEY='dc_safe_pad';
+  try{
+    var m=/[?&]pad=([0-9.,]+)/.exec(location.search);
+    if(m){ if(m[1]==='0') localStorage.removeItem(KEY); else localStorage.setItem(KEY,m[1]); }
+  }catch(e){}
+  function apply(){
+    if(!document.body) return;
+    var root=document.documentElement;
+    var pr=document.createElement('div');
+    pr.style.cssText='position:fixed;top:0;left:0;visibility:hidden;pointer-events:none;height:env(safe-area-inset-top,0px);width:env(safe-area-inset-bottom,0px)';
+    document.body.appendChild(pr);
+    var t=pr.offsetHeight||0, b=pr.offsetWidth||0;
+    pr.parentNode.removeChild(pr);
+    var T=t, B=b, man=null;
+    try{ man=localStorage.getItem(KEY); }catch(e){}
+    if(man){
+      var p=man.split(',');
+      T=Math.max(t, parseFloat(p[0])||0);
+      B=Math.max(b, parseFloat(p.length>1?p[1]:p[0])||0);
+    } else if(/Android/i.test(navigator.userAgent) && t===0 && b===0 &&
+              window.innerHeight >= (screen.height||0) - 4){
+      // 화면 전체(상태바 포함)를 페이지가 차지하는데 여백 정보가 없음 → 기본값 적용
+      T=30; B=24;
+    }
+    root.style.setProperty('--st', T+'px');
+    root.style.setProperty('--sb', B+'px');
+  }
+  window._dcSafeArea=apply;
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',apply); else apply();
+  window.addEventListener('resize',function(){ setTimeout(apply,150); });
+  window.addEventListener('orientationchange',function(){ setTimeout(apply,300); });
+})();
+</script>
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
 <meta name="apple-mobile-web-app-capable" content="yes">
