@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"><!-- ★ 2026-12-18 viewport-fit=cover: 폰 상태바·하단 제스처바 영역을 safe-area로 피함 -->
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
@@ -71,7 +71,7 @@ html,body{height:100%;height:100dvh;background:#f0f2f5;background:var(--bg);colo
 .page.active{display:block;}
 
 /* TOP BAR */
-.topbar{background:var(--accent);padding:14px 16px calc(14px);display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:50;}
+.topbar{background:var(--accent);padding:calc(14px + env(safe-area-inset-top,0px)) 16px calc(14px);display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:50;}
 .topbar-logo{font-family:'Barlow Condensed';font-size:22px;font-weight:800;color:white;letter-spacing:0.5px;}
 .topbar-right{display:flex;align-items:center;gap:8px;}
 .user-pill{background:rgba(255,255,255,0.2);color:white;border-radius:20px;padding:5px 12px;font-size:12px;font-weight:700;}
@@ -4349,6 +4349,74 @@ function _softReauth(reason){
 }
 
 // APPS_SCRIPT_URL 로 가는 모든 요청에 토큰 자동 주입
+// ═══ ★ 2026-12-13 속도 측정 (?perf=1 로 켜기 / 패널의 '끄기'로 끄기) ═══
+//   서버(Apps Script) 요청마다: 무슨 요청인지 · 걸린 시간 · 받은 크기 · 그중 서버 처리 시간(_srvMs)을 화면 왼쪽 아래에 표시.
+//   네트워크·서버 대기 = 전체 − 서버 처리. 켜져 있을 때만 표시하고, 꺼져 있으면 아무 영향 없음.
+var _perfLog = [];
+function _perfOn(){
+  try {
+    if (/[?&]perf=1\b/.test(location.search)) localStorage.setItem('dc_perf', '1');
+    if (/[?&]perf=0\b/.test(location.search)) localStorage.removeItem('dc_perf');
+    return localStorage.getItem('dc_perf') === '1';
+  } catch(e) { return false; }
+}
+function _perfWrap(p, input, init, gasUrl){
+  try {
+    if (!_perfOn()) return p;
+    var url = typeof input === 'string' ? input : (input && input.url) || '';
+    if (url.indexOf(gasUrl) !== 0) return p;
+    var body = String((init && init.body) || '');
+    var am = body.match(/"action"\s*:\s*"([^"]+)"/) || url.match(/[?&]action=([^&]+)/);
+    var sm = body.match(/"sheet"\s*:\s*"([^"]+)"/) || url.match(/[?&]sheet=([^&]+)/);
+    var label = (am ? decodeURIComponent(am[1]) : '?') + (sm ? ' · ' + decodeURIComponent(sm[1]) : '');
+    var t0 = Date.now(), tPage = Math.round(performance.now());
+    return p.then(function(res){
+      try {
+        res.clone().text().then(function(t){
+          var srv = (t.match(/"_srvMs":(\d+)/) || [])[1];
+          _perfLog.push({a: label, at: tPage, ms: Date.now() - t0, kb: Math.round(t.length / 102.4) / 10, srv: srv ? +srv : null});
+          _perfRender();
+        }).catch(function(){});
+      } catch(e) {}
+      return res;
+    }, function(err){
+      _perfLog.push({a: label + ' ❌', at: tPage, ms: Date.now() - t0, kb: 0, srv: null}); _perfRender(); throw err;
+    });
+  } catch(e) { return p; }
+}
+function _perfRender(){
+  try {
+    var el = document.getElementById('perf-panel');
+    if (!el) {
+      el = document.createElement('div'); el.id = 'perf-panel';
+      el.style.cssText = 'position:fixed;left:6px;bottom:6px;z-index:99999;max-width:min(96vw,460px);max-height:45vh;overflow:auto;background:rgba(17,24,39,.92);color:#e5e7eb;font:11px/1.45 monospace;border-radius:8px;padding:6px 8px;box-shadow:0 4px 16px rgba(0,0,0,.4)';
+      document.body.appendChild(el);
+    }
+    var rows = _perfLog.slice(-40);
+    var tot = _perfLog.reduce(function(a, x){ return a + x.ms; }, 0);
+    var kb = _perfLog.reduce(function(a, x){ return a + x.kb; }, 0);
+    var last = _perfLog.reduce(function(a, x){ return Math.max(a, x.at + x.ms); }, 0);
+    el.innerHTML = '<div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:3px;color:#fbbf24;font-weight:700">'
+      + '<span>⏱ 요청 ' + _perfLog.length + '건 · 합계 ' + (tot/1000).toFixed(1) + '초 · ' + Math.round(kb) + 'KB · 마지막 응답 ' + (last/1000).toFixed(1) + '초</span>'
+      + '<span><a href="javascript:void(0)" onclick="_perfCopy()" style="color:#93c5fd">복사</a> <a href="javascript:void(0)" onclick="try{localStorage.removeItem(\'dc_perf\')}catch(e){};document.getElementById(\'perf-panel\').remove()" style="color:#fca5a5">끄기</a></span></div>'
+      + rows.map(function(x){
+          var c = x.ms > 5000 ? '#f87171' : x.ms > 2500 ? '#fbbf24' : '#86efac';
+          return '<div><span style="color:#9ca3af">' + (x.at/1000).toFixed(1) + 's</span> <span style="color:' + c + '">' + (x.ms/1000).toFixed(2) + 's</span>'
+            + (x.srv != null ? ' <span style="color:#9ca3af">(서버 ' + (x.srv/1000).toFixed(2) + ')</span>' : '')
+            + ' ' + x.kb + 'KB ' + String(x.a).replace(/</g, '&lt;') + '</div>';
+        }).join('');
+  } catch(e) {}
+}
+function _perfCopy(){
+  var t = _perfLog.map(function(x){ return [(x.at/1000).toFixed(1) + 's', (x.ms/1000).toFixed(2) + 's', x.srv != null ? 'srv ' + (x.srv/1000).toFixed(2) : '', x.kb + 'KB', x.a].join('\t'); }).join('\n');
+  var done = function(){ var a = document.querySelector('#perf-panel a'); if (a) a.textContent = '복사됨 ✓'; };
+  try { navigator.clipboard.writeText(t).then(done, function(){ _perfShowText(t); }); } catch(e) { _perfShowText(t); }
+}
+function _perfShowText(t){
+  var el = document.getElementById('perf-panel'); if (!el) return;
+  el.insertAdjacentHTML('beforeend', '<textarea style="width:100%;height:120px;font:10px monospace" onfocus="this.select()">' + t.replace(/</g, '&lt;') + '</textarea>');
+}
+
 (function installFetchInterceptor(){
   if (window.__gasFetchIntercepted) return;
   window.__gasFetchIntercepted = true;
@@ -4437,6 +4505,7 @@ function _softReauth(reason){
     } catch(_de){}
 
     let p = _originalFetch(input, init);
+    p = _perfWrap(p, input, init, GAS_URL);   // ★ 2026-12-13 속도 측정 (?perf=1)
     if (_da13Tid) p = p.finally(() => clearTimeout(_da13Tid));
     // ★ A10: 구버전 서버(doPost에 _get 경로 없음) 호환 — Unknown action 이면 기존 GET 방식으로 1회 재시도
     if (_legacyGet) {
