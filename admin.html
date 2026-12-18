@@ -9512,7 +9512,8 @@ function _smPlaceInput(dayIdx, slotKey, fieldName, currentValue, currentType, da
     return `${flightHint}<input type="text" id="place-inp-${dayIdx}-${slotKey}-${fieldName}" class="profit-finp sm-fld"
       placeholder="예: Sydney INTL T1, M PMT, JQ T2"
       value="${escH(currentValue||'')}"
-      oninput="setPlaceValue(${dayIdx},'${slotKey}','${fieldName}',this.value)">`;
+      oninput="setPlaceValue(${dayIdx},'${slotKey}','${fieldName}',this.value,true)"
+      onchange="setPlaceValue(${dayIdx},'${slotKey}','${fieldName}',this.value)">`;
   }
   if(currentType === 'hotel'){
     return `<div id="place-csel-${dayIdx}-${slotKey}-${fieldName}"></div>`;
@@ -9521,7 +9522,8 @@ function _smPlaceInput(dayIdx, slotKey, fieldName, currentValue, currentType, da
     return `<input type="text" id="place-inp-${dayIdx}-${slotKey}-${fieldName}" class="profit-finp sm-fld"
       placeholder="장소명 입력"
       value="${escH(currentValue||'')}"
-      oninput="setPlaceValue(${dayIdx},'${slotKey}','${fieldName}',this.value)">`;
+      oninput="setPlaceValue(${dayIdx},'${slotKey}','${fieldName}',this.value,true)"
+      onchange="setPlaceValue(${dayIdx},'${slotKey}','${fieldName}',this.value)">`;
   }
   // 미선택 — 안내
   return `<div style="padding:6px 10px;background:var(--sf2);border-radius:6px;font-size:11px;color:var(--t3);">위에서 장소 타입 선택</div>`;
@@ -9637,12 +9639,34 @@ function _smUpdateFlightHints(){
 }
 
 // 장소 값 변경 (자유 입력) + 자동 전파
-function setPlaceValue(dayIdx, slotKey, fieldName, value){
+function setPlaceValue(dayIdx, slotKey, fieldName, value, live){
   const slot = _schDays[dayIdx]?.slots?.[slotKey];
   if(!slot) return;
-  const oldVal = slot[fieldName] || '';
+  // ★ 2026-12-18: 타이핑 중(live)에는 값만 저장하고 화면을 다시 그리지 않음 → 커서 유지·한글 조합 안 끊김.
+  //   칸을 벗어나거나 Enter(change) 때 한 번 다음 일정으로 전파 + 화면 갱신. 전파 비교용 '입력 전 값'은 따로 보관.
+  const _ok = '_editOrig_' + fieldName;
+  if(live){
+    if(!(_ok in slot)) slot[_ok] = slot[fieldName] || '';
+    slot[fieldName] = value;
+    return;
+  }
+  const oldVal = (_ok in slot) ? slot[_ok] : (slot[fieldName] || '');
+  delete slot[_ok];
   slot[fieldName] = value;
+  // ★ 2026-12-18: 한 글자마다 일정 화면을 다시 그려 입력칸 커서가 빠지던 문제 — 다시 그린 뒤 같은 칸·같은 위치로 커서 복귀
+  //   (한글 조합 중에도 끊기지 않도록 selection 위치 그대로 복원)
+  const ae = document.activeElement;
+  const aeId = ae && ae.id ? ae.id : '';
+  let selS = null, selE = null;
+  try { if(aeId){ selS = ae.selectionStart; selE = ae.selectionEnd; } } catch(e) {}
   _propagatePlace(dayIdx, slotKey, fieldName, value, oldVal);
+  if(aeId){
+    const el = document.getElementById(aeId);
+    if(el && el !== document.activeElement){
+      try { el.focus({preventScroll:true}); } catch(e){ try { el.focus(); } catch(_){} }
+      try { if(selS !== null) el.setSelectionRange(selS, selE); } catch(e) {}
+    }
+  }
 }
 
 // 장소 자동 전파 로직:
