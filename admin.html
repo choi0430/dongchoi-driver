@@ -4658,7 +4658,8 @@ function _opsDetail(scope, key, metric){
   document.body.appendChild(ov);
 }
 
-// ★ 2026-12-19 차량 운영비 집계 (GST 제외) — {m:{월:{fuel,toll,maint,other,litres}}, v:{'월|REGO':{...}}}
+// ★ 2026-12-19 차량 운영비 집계 (GST 제외) — {m:{월:{fuel,toll,maint,other,ins,reg,litres}}, v:{'월|REGO':{...}}}
+//   보험(ins)·등록/CTP(reg)는 보장 기간(CoverFrom~CoverTo, 없으면 Date부터 12개월)에 월별 균등 배분
 function _vehCostAgg(){
   var out = {m:{}, v:{}};
   var ym = function(s){ var t=String(s||'').trim(), m;
@@ -4667,12 +4668,25 @@ function _vehCostAgg(){
     return ''; };
   var add = function(mk, rg, key, val, lit){
     if(!mk || !val) return;
-    [out.m[mk] || (out.m[mk]={fuel:0,toll:0,maint:0,other:0,litres:0})].concat(rg ? [out.v[mk+'|'+rg] || (out.v[mk+'|'+rg]={fuel:0,toll:0,maint:0,other:0,litres:0})] : [])
+    var z = function(){ return {fuel:0,toll:0,maint:0,other:0,ins:0,reg:0,litres:0}; };
+    [out.m[mk] || (out.m[mk]=z())].concat(rg ? [out.v[mk+'|'+rg] || (out.v[mk+'|'+rg]=z())] : [])
       .forEach(function(o){ o[key]+=val; if(lit) o.litres+=lit; });
   };
   (window._vehExpenses||[]).forEach(function(e){
     if(!e.rego) return;   // 차량 미지정(개인 명의 카드 등) → 차량 마진에서 제외
-    var c = /fuel|주유/i.test(e.cat) ? 'fuel' : /toll|톨/i.test(e.cat) ? 'toll' : 'other';
+    var c = /fuel|주유/i.test(e.cat) ? 'fuel' : /toll|톨/i.test(e.cat) ? 'toll'
+          : /insur|보험/i.test(e.cat) ? 'ins' : /ctp|rego|registration|등록/i.test(e.cat) ? 'reg' : 'other';
+    if(c==='ins' || c==='reg'){
+      var m0 = ym(e.cf) || ym(e.date), m1 = ym(e.ct);
+      if(!m0) return;
+      var list = [m0], guard = 0;
+      if(m1 && m1 > m0){ while(list[list.length-1] < m1 && guard++ < 60) list.push(_vyShift(list[list.length-1], 1)); }
+      else { for(var k=1;k<12;k++) list.push(_vyShift(m0, k)); }
+      // CoverTo가 다음 해 같은 달(예: 07-15~다음해 07-14)이면 13개월로 잡히므로 마지막 달 제외 → 12개월
+      if(m1 && list.length===13) list.pop();
+      list.forEach(function(mm){ add(mm, e.rego, c, e.ex/list.length, 0); });
+      return;
+    }
     add(ym(e.date), e.rego, c, e.ex, c==='fuel' ? e.litres : 0);
   });
   (typeof getMaintRecords==='function' ? getMaintRecords() : []).forEach(function(r){
@@ -4686,15 +4700,15 @@ function _vehMarginHtml(bill, vc, selM, $f, pct, expanded){
   Object.keys(bill.v||{}).forEach(function(k){ if(k.indexOf(selM+'|')===0) regos[k.slice(selM.length+1)]=1; });
   Object.keys(vc.v||{}).forEach(function(k){ if(k.indexOf(selM+'|')===0) regos[k.slice(selM.length+1)]=1; });
   var rows = Object.keys(regos).filter(Boolean).map(function(rg){
-    var k = selM+'|'+rg, x = vc.v[k] || {fuel:0,toll:0,maint:0,other:0,litres:0};
+    var k = selM+'|'+rg, x = vc.v[k] || {fuel:0,toll:0,maint:0,other:0,ins:0,reg:0,litres:0};
     var b = bill.v[k]||0, dr = (bill.drvDC.v[k]||0) + (bill.sub.v[k]||0);
-    var veh = x.fuel + x.toll + x.maint + x.other;
-    return {rego:rg, bill:b, dr:dr, fuel:x.fuel, toll:x.toll, maint:x.maint+x.other, litres:x.litres, margin:b-dr-veh};
-  }).filter(function(r){ return r.bill || r.fuel || r.toll || r.maint; })
+    var veh = x.fuel + x.toll + x.maint + x.other + x.ins + x.reg;
+    return {rego:rg, bill:b, dr:dr, fuel:x.fuel, toll:x.toll, maint:x.maint+x.other, fixed:x.ins+x.reg, litres:x.litres, margin:b-dr-veh};
+  }).filter(function(r){ return r.bill || r.fuel || r.toll || r.maint || r.fixed; })
     .sort(function(a,b){ return b.margin-a.margin; });
   if(!rows.length) return '';
   var anyVeh = rows.some(function(r){ return r.fuel||r.toll||r.maint; });
-  var hd = '<div style="display:flex;font-size:10px;color:var(--t3);margin:0 2px 4px;gap:4px;"><span style="flex:1;">차량별 마진 ('+escH(selM)+')</span><span style="width:58px;text-align:right;">청구</span><span style="width:54px;text-align:right;">기사·서브</span><span style="width:50px;text-align:right;">주유</span><span style="width:44px;text-align:right;">톨</span><span style="width:50px;text-align:right;">정비</span><span style="width:60px;text-align:right;">마진</span><span style="width:32px;text-align:right;">율</span></div>';
+  var hd = '<div style="display:flex;font-size:10px;color:var(--t3);margin:0 2px 4px;gap:4px;"><span style="flex:1;">차량별 마진 ('+escH(selM)+')</span><span style="width:58px;text-align:right;">청구</span><span style="width:54px;text-align:right;">기사·서브</span><span style="width:50px;text-align:right;">주유</span><span style="width:44px;text-align:right;">톨</span><span style="width:50px;text-align:right;">정비</span><span style="width:50px;text-align:right;" title="보험+등록+CTP (월 배분)">보험·등록</span><span style="width:60px;text-align:right;">마진</span><span style="width:32px;text-align:right;">율</span></div>';
   var c = function(v,col){ return v ? '<span style="color:'+(col||'var(--t3)')+';">'+$f(v)+'</span>' : '<span style="color:var(--t3);opacity:.5;">—</span>'; };
   var body = (expanded ? rows : rows.slice(0,12)).map(function(r){
     return '<div style="display:flex;align-items:center;gap:4px;font-size:11px;padding:3px 0;border-bottom:1px solid var(--b1);font-family:var(--fn);">'
@@ -4704,11 +4718,12 @@ function _vehMarginHtml(bill, vc, selM, $f, pct, expanded){
       + '<span style="width:50px;text-align:right;">'+c(r.fuel,'#d97706')+'</span>'
       + '<span style="width:44px;text-align:right;">'+c(r.toll,'#7c3aed')+'</span>'
       + '<span style="width:50px;text-align:right;">'+c(r.maint,'#059669')+'</span>'
+      + '<span style="width:50px;text-align:right;">'+c(r.fixed,'#0284c7')+'</span>'
       + '<span style="width:60px;text-align:right;font-weight:700;color:'+(r.margin>=0?'var(--gn)':'var(--rd)')+';">'+$f(r.margin)+'</span>'
       + '<span style="width:32px;text-align:right;color:var(--t3);">'+(r.bill?pct(r.margin,r.bill)+'%':'')+'</span>'
       + '</div>';
   }).join('');
-  return '<div style="border-top:1px solid var(--b1);margin-top:10px;padding-top:8px;overflow-x:auto;"><div style="min-width:430px;">' + hd + body + '</div>'
+  return '<div style="border-top:1px solid var(--b1);margin-top:10px;padding-top:8px;overflow-x:auto;"><div style="min-width:490px;">' + hd + body + '</div>'
     + (anyVeh ? '' : '<div style="font-size:9px;color:var(--t3);margin-top:4px;">이 달은 주유·톨·정비 데이터 없음</div>')
     + '</div>';
 }
@@ -4756,20 +4771,20 @@ async function renderVehYear(){
     var inR = function(m){ return m >= from && m <= to; };
     var rangeM = months.filter(inR);
     // 차량별 집계
-    var R = {}, get = function(rg){ return R[rg] || (R[rg] = {rego:rg, bill:0, dr:0, fuel:0, toll:0, maint:0, litres:0, trips:0}); };
+    var R = {}, get = function(rg){ return R[rg] || (R[rg] = {rego:rg, bill:0, dr:0, fuel:0, toll:0, maint:0, ins:0, reg:0, litres:0, trips:0}); };
     var each = function(obj, cb){ Object.keys(obj||{}).forEach(function(k){ var i=k.indexOf('|'); if(i<0) return; var m=k.slice(0,i), rg=k.slice(i+1); if(rg && inR(m)) cb(rg, obj[k]); }); };
     each(bill.v,       function(rg,v){ get(rg).bill += v; });
     each(bill.drvDC.v, function(rg,v){ get(rg).dr += v; });
     each(bill.sub.v,   function(rg,v){ get(rg).dr += v; });
-    each(vc.v, function(rg,x){ var o=get(rg); o.fuel+=x.fuel; o.toll+=x.toll; o.maint+=x.maint+x.other; o.litres+=x.litres; });
+    each(vc.v, function(rg,x){ var o=get(rg); o.fuel+=x.fuel; o.toll+=x.toll; o.maint+=x.maint+x.other; o.ins+=x.ins; o.reg+=x.reg; o.litres+=x.litres; });
     (bill.detail||[]).forEach(function(d){ if(d.rg && inR(d.mk) && d.isDC) get(d.rg).trips++; });
-    var rows = Object.keys(R).map(function(k){ var o=R[k]; o.margin = o.bill - o.dr - o.fuel - o.toll - o.maint; return o; })
-      .filter(function(o){ return o.bill || o.dr || o.fuel || o.toll || o.maint; })
+    var rows = Object.keys(R).map(function(k){ var o=R[k]; o.margin = o.bill - o.dr - o.fuel - o.toll - o.maint - o.ins - o.reg; return o; })
+      .filter(function(o){ return o.bill || o.dr || o.fuel || o.toll || o.maint || o.ins || o.reg; })
       .sort(function(a,b){ return b.margin - a.margin; });
     var hid = _vyHidden();
     var hiddenRows = rows.filter(function(o){ return hid.indexOf(o.rego) >= 0; });
     rows = rows.filter(function(o){ return hid.indexOf(o.rego) < 0; });
-    var T = rows.reduce(function(t,o){ ['bill','dr','fuel','toll','maint','margin','litres','trips'].forEach(function(f){ t[f]+=o[f]; }); return t; }, {bill:0,dr:0,fuel:0,toll:0,maint:0,margin:0,litres:0,trips:0});
+    var T = rows.reduce(function(t,o){ ['bill','dr','fuel','toll','maint','ins','reg','margin','litres','trips'].forEach(function(f){ t[f]+=o[f]; }); return t; }, {bill:0,dr:0,fuel:0,toll:0,maint:0,ins:0,reg:0,margin:0,litres:0,trips:0});
     // 주유·톨 데이터 없는 달 (기간 내)
     var noFT = rangeM.filter(function(m){ var x=vc.m[m]; return !x || !(x.fuel || x.toll); });
     var $f = function(v){ var n=Math.round(Number(v)||0); return (n<0?'-$':'$')+Math.abs(n).toLocaleString('en-AU'); };
@@ -4788,12 +4803,12 @@ async function renderVehYear(){
       + '</div>';
     var th = function(t,al){ return '<th style="padding:5px 6px;text-align:'+(al||'right')+';font-weight:600;white-space:nowrap;">'+t+'</th>'; };
     var head = '<tr style="border-bottom:2px solid var(--bd);font-size:10px;color:var(--t3);">'
-      + th('차량','left') + th('운행') + th('청구') + th('기사·서브') + th('주유') + th('톨') + th('정비') + th('마진') + th('마진율') + th('주유 L') + '</tr>';
+      + th('차량','left') + th('운행') + th('청구') + th('기사·서브') + th('주유') + th('톨') + th('정비') + th('보험') + th('등록·CTP') + th('마진') + th('마진율') + th('주유 L') + '</tr>';
     var body = rows.map(function(o){
       return '<tr style="border-bottom:1px solid var(--b1);font-size:11px;font-family:var(--fn);">'
         + '<td style="padding:5px 6px;font-weight:800;color:var(--t1);white-space:nowrap;"><button type="button" title="이 차량 제외" onclick="vyToggle(\''+escH(o.rego)+'\')" style="font-size:10px;width:18px;height:18px;line-height:14px;padding:0;margin-right:6px;border-radius:50%;border:1px solid var(--bd);background:var(--sf);color:var(--t3);cursor:pointer;">✕</button>'+escH(o.rego)+'</td>'
         + '<td style="padding:5px 6px;text-align:right;color:var(--t3);">'+(o.trips||'—')+'</td>'
-        + cell(o.bill,'var(--ac)') + cell(o.dr) + cell(o.fuel,'#d97706') + cell(o.toll,'#7c3aed') + cell(o.maint,'#059669')
+        + cell(o.bill,'var(--ac)') + cell(o.dr) + cell(o.fuel,'#d97706') + cell(o.toll,'#7c3aed') + cell(o.maint,'#059669') + cell(o.ins,'#0284c7') + cell(o.reg,'#0891b2')
         + '<td style="padding:5px 6px;text-align:right;font-weight:800;color:'+(o.margin>=0?'var(--gn)':'var(--rd)')+';">'+$f(o.margin)+'</td>'
         + '<td style="padding:5px 6px;text-align:right;color:var(--t3);">'+pct(o.margin,o.bill)+'</td>'
         + '<td style="padding:5px 6px;text-align:right;color:var(--t3);">'+(o.litres?Math.round(o.litres).toLocaleString():'—')+'</td>'
@@ -4801,7 +4816,7 @@ async function renderVehYear(){
     }).join('');
     var foot = '<tr style="border-top:2px solid var(--bd);font-size:11px;font-family:var(--fn);font-weight:800;background:var(--sf2);">'
       + '<td style="padding:6px;">합계'+(hiddenRows.length?' <span style="font-size:9px;color:var(--t3);font-weight:500;">('+rows.length+'대)</span>':'')+'</td><td style="padding:6px;text-align:right;color:var(--t3);">'+(T.trips||'—')+'</td>'
-      + cell(T.bill,'var(--ac)',1) + cell(T.dr,0,1) + cell(T.fuel,'#d97706',1) + cell(T.toll,'#7c3aed',1) + cell(T.maint,'#059669',1)
+      + cell(T.bill,'var(--ac)',1) + cell(T.dr,0,1) + cell(T.fuel,'#d97706',1) + cell(T.toll,'#7c3aed',1) + cell(T.maint,'#059669',1) + cell(T.ins,'#0284c7',1) + cell(T.reg,'#0891b2',1)
       + '<td style="padding:6px;text-align:right;color:'+(T.margin>=0?'var(--gn)':'var(--rd)')+';">'+$f(T.margin)+'</td>'
       + '<td style="padding:6px;text-align:right;color:var(--t3);">'+pct(T.margin,T.bill)+'</td>'
       + '<td style="padding:6px;text-align:right;color:var(--t3);">'+(T.litres?Math.round(T.litres).toLocaleString():'—')+'</td></tr>';
@@ -4815,10 +4830,10 @@ async function renderVehYear(){
     el.style.display='';
     el.innerHTML = '<div class="shd" style="margin-top:14px"><div class="stl">🚌 차량별 기간 마진 <span style="font-size:10px;color:var(--t3);font-weight:500;">'+_dashMLabel(from,true)+' ~ '+_dashMLabel(to,true)+' · '+rangeM.length+'개월 · GST 제외</span></div></div>'
       + '<div class="crd" style="padding:12px;">' + ctrl + hidHtml
-      + (rows.length ? '<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;min-width:680px;"><thead>'+head+'</thead><tbody>'+body+'</tbody><tfoot>'+foot+'</tfoot></table></div>'
+      + (rows.length ? '<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;min-width:800px;"><thead>'+head+'</thead><tbody>'+body+'</tbody><tfoot>'+foot+'</tfoot></table></div>'
                      : '<div style="font-size:12px;color:var(--t3);padding:10px;">이 기간에 데이터가 없습니다.</div>')
       + warn
-      + '<div style="font-size:9px;color:var(--t3);margin-top:6px;">※ 청구 = DC 빌링(가격표 기준) · 기사·서브 = 자차 드라이버 비용 + 서브 지급 · 주유/톨 = Vehicle_Expenses · 정비 = Maint_Records(÷1.1) · 기본 기간은 주유·톨이 확정된 지난달까지. 서브 직접 빌링 운행은 제외.</div>'
+      + '<div style="font-size:9px;color:var(--t3);margin-top:6px;">※ 청구 = DC 빌링(가격표 기준) · 기사·서브 = 자차 드라이버 비용 + 서브 지급 · 주유/톨 = Vehicle_Expenses · 정비 = Maint_Records(÷1.1) · 보험·등록·CTP = Vehicle_Expenses, 보장 기간에 월별 균등 배분 · 기본 기간은 주유·톨이 확정된 지난달까지. 서브 직접 빌링 운행은 제외.</div>'
       + '</div>';
   } catch(e){ console.warn('[차량별 기간 마진] 렌더 실패:', e); el.style.display='none'; }
 }
@@ -4840,7 +4855,7 @@ async function renderMargin(){
     var costOf = function(scope, key){ return (bill.drvDC[scope][key]||0) + (bill.sub[scope][key]||0); };
     // ★ 2026-12-19 차량 운영비(GST 제외): 주유·톨(Vehicle_Expenses) + 정비(Maint_Records, GST포함÷1.1)
     var vc = _vehCostAgg();
-    var vcM = function(m){ var x=vc.m[m]; return x ? (x.fuel+x.toll+x.maint+x.other) : 0; };
+    var vcM = function(m){ var x=vc.m[m]; return x ? (x.fuel+x.toll+x.maint+x.other+x.ins+x.reg) : 0; };
     var costM = function(m){ return costOf('m', m) + vcM(m); };
     var recent = _mx ? months : months.slice(-6);
     var cur = months[months.length-1];
@@ -34001,7 +34016,7 @@ async function _applyAdminBundle(bundle){
   window._vehExpenses = (d.Vehicle_Expenses||[]).map(function(r){ return {
     date: String(r.Date||''), rego: String(r.Rego||'').trim().toUpperCase(), cat: String(r.Category||''),
     amt: Number(r.Amount)||0, ex: (r.AmountExGST!==''&&r.AmountExGST!=null) ? (Number(r.AmountExGST)||0) : (Number(r.Amount)||0)/1.1,
-    litres: Number(r.Litres)||0 }; });
+    litres: Number(r.Litres)||0, cf: String(r.CoverFrom||''), ct: String(r.CoverTo||'') }; });
   // ── Maint_Records ──
   if(d.Maint_Records?.length) {
     setMaintRecordsCache(d.Maint_Records.map(r=>({
@@ -34317,7 +34332,7 @@ async function loadAllFromSheets(){
       window._vehExpenses = d.Vehicle_Expenses.map(function(r){ return {
         date: String(r.Date||''), rego: String(r.Rego||'').trim().toUpperCase(), cat: String(r.Category||''),
         amt: Number(r.Amount)||0, ex: (r.AmountExGST!==''&&r.AmountExGST!=null) ? (Number(r.AmountExGST)||0) : (Number(r.Amount)||0)/1.1,
-        litres: Number(r.Litres)||0 }; });
+        litres: Number(r.Litres)||0, cf: String(r.CoverFrom||''), ct: String(r.CoverTo||'') }; });
     }
     // Maint_Records → window._maintRecords (서버 동기화)
     if(d.Maint_Records?.length) {
