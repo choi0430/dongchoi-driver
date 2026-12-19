@@ -4655,6 +4655,60 @@ function _opsDetail(scope, key, metric){
   document.body.appendChild(ov);
 }
 
+// ★ 2026-12-19 차량 운영비 집계 (GST 제외) — {m:{월:{fuel,toll,maint,other,litres}}, v:{'월|REGO':{...}}}
+function _vehCostAgg(){
+  var out = {m:{}, v:{}};
+  var ym = function(s){ var t=String(s||'').trim(), m;
+    if((m=t.match(/^(\d{4})-(\d{1,2})/))) return m[1]+'-'+('0'+m[2]).slice(-2);
+    if((m=t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/))) return m[3]+'-'+('0'+m[2]).slice(-2);
+    return ''; };
+  var add = function(mk, rg, key, val, lit){
+    if(!mk || !val) return;
+    [out.m[mk] || (out.m[mk]={fuel:0,toll:0,maint:0,other:0,litres:0})].concat(rg ? [out.v[mk+'|'+rg] || (out.v[mk+'|'+rg]={fuel:0,toll:0,maint:0,other:0,litres:0})] : [])
+      .forEach(function(o){ o[key]+=val; if(lit) o.litres+=lit; });
+  };
+  (window._vehExpenses||[]).forEach(function(e){
+    var c = /fuel|주유/i.test(e.cat) ? 'fuel' : /toll|톨/i.test(e.cat) ? 'toll' : 'other';
+    add(ym(e.date), e.rego, c, e.ex, c==='fuel' ? e.litres : 0);
+  });
+  (typeof getMaintRecords==='function' ? getMaintRecords() : []).forEach(function(r){
+    add(ym(r.date), String(r.rego||'').trim().toUpperCase(), 'maint', (Number(r.cost)||0)/1.1, 0);
+  });
+  return out;
+}
+// 차량별 마진 (선택 월): 청구(bill.v) − 드라이버(drvDC.v) − 서브지급(sub.v) − 주유 − 톨 − 정비
+function _vehMarginHtml(bill, vc, selM, $f, pct, expanded){
+  var regos = {};
+  Object.keys(bill.v||{}).forEach(function(k){ if(k.indexOf(selM+'|')===0) regos[k.slice(selM.length+1)]=1; });
+  Object.keys(vc.v||{}).forEach(function(k){ if(k.indexOf(selM+'|')===0) regos[k.slice(selM.length+1)]=1; });
+  var rows = Object.keys(regos).filter(Boolean).map(function(rg){
+    var k = selM+'|'+rg, x = vc.v[k] || {fuel:0,toll:0,maint:0,other:0,litres:0};
+    var b = bill.v[k]||0, dr = (bill.drvDC.v[k]||0) + (bill.sub.v[k]||0);
+    var veh = x.fuel + x.toll + x.maint + x.other;
+    return {rego:rg, bill:b, dr:dr, fuel:x.fuel, toll:x.toll, maint:x.maint+x.other, litres:x.litres, margin:b-dr-veh};
+  }).filter(function(r){ return r.bill || r.fuel || r.toll || r.maint; })
+    .sort(function(a,b){ return b.margin-a.margin; });
+  if(!rows.length) return '';
+  var anyVeh = rows.some(function(r){ return r.fuel||r.toll||r.maint; });
+  var hd = '<div style="display:flex;font-size:10px;color:var(--t3);margin:0 2px 4px;gap:4px;"><span style="flex:1;">차량별 마진 ('+escH(selM)+')</span><span style="width:58px;text-align:right;">청구</span><span style="width:54px;text-align:right;">기사·서브</span><span style="width:50px;text-align:right;">주유</span><span style="width:44px;text-align:right;">톨</span><span style="width:50px;text-align:right;">정비</span><span style="width:60px;text-align:right;">마진</span><span style="width:32px;text-align:right;">율</span></div>';
+  var c = function(v,col){ return v ? '<span style="color:'+(col||'var(--t3)')+';">'+$f(v)+'</span>' : '<span style="color:var(--t3);opacity:.5;">—</span>'; };
+  var body = (expanded ? rows : rows.slice(0,12)).map(function(r){
+    return '<div style="display:flex;align-items:center;gap:4px;font-size:11px;padding:3px 0;border-bottom:1px solid var(--b1);font-family:var(--fn);">'
+      + '<span style="flex:1;color:var(--t2);font-weight:700;font-family:inherit;">'+escH(r.rego)+(r.litres?'<span style="font-size:9px;color:var(--t3);font-weight:400;"> '+Math.round(r.litres).toLocaleString()+'L</span>':'')+'</span>'
+      + '<span style="width:58px;text-align:right;">'+c(r.bill,'var(--ac)')+'</span>'
+      + '<span style="width:54px;text-align:right;">'+c(r.dr)+'</span>'
+      + '<span style="width:50px;text-align:right;">'+c(r.fuel,'#d97706')+'</span>'
+      + '<span style="width:44px;text-align:right;">'+c(r.toll,'#7c3aed')+'</span>'
+      + '<span style="width:50px;text-align:right;">'+c(r.maint,'#059669')+'</span>'
+      + '<span style="width:60px;text-align:right;font-weight:700;color:'+(r.margin>=0?'var(--gn)':'var(--rd)')+';">'+$f(r.margin)+'</span>'
+      + '<span style="width:32px;text-align:right;color:var(--t3);">'+(r.bill?pct(r.margin,r.bill)+'%':'')+'</span>'
+      + '</div>';
+  }).join('');
+  return '<div style="border-top:1px solid var(--b1);margin-top:10px;padding-top:8px;overflow-x:auto;"><div style="min-width:430px;">' + hd + body + '</div>'
+    + (anyVeh ? '' : '<div style="font-size:9px;color:var(--t3);margin-top:4px;">이 달은 주유·톨·정비 데이터 없음</div>')
+    + '</div>';
+}
+
 // 📈 마진 분석 패널 — 마진 = 청구(DC) − 드라이버(DC자차) − 서브지급(DC서브). _computeAgencyBilling 재사용.
 //   전부 DC 빌링 기준으로 맞춰 정확한 마진. 읽기전용·추가형(실패/데이터없음 시 숨김).
 async function renderMargin(){
@@ -4670,21 +4724,25 @@ async function renderMargin(){
     var mLabel = function(m){ return _dashMLabel(m, _mx); };
     var pct = function(marg,bil){ return bil>0 ? Math.round(marg/bil*100) : 0; };
     var costOf = function(scope, key){ return (bill.drvDC[scope][key]||0) + (bill.sub[scope][key]||0); };
+    // ★ 2026-12-19 차량 운영비(GST 제외): 주유·톨(Vehicle_Expenses) + 정비(Maint_Records, GST포함÷1.1)
+    var vc = _vehCostAgg();
+    var vcM = function(m){ var x=vc.m[m]; return x ? (x.fuel+x.toll+x.maint+x.other) : 0; };
+    var costM = function(m){ return costOf('m', m) + vcM(m); };
     var recent = _mx ? months : months.slice(-6);
     var cur = months[months.length-1];
     _dashMonthOpts.margin = months.slice().reverse();
     var selM = (window._dashSel.margin && months.indexOf(window._dashSel.margin) >= 0) ? window._dashSel.margin : cur;
     // 요약: 이번달
-    var curBill = bill.m[cur]||0, curCost = costOf('m', cur), curMarg = curBill - curCost;
+    var curBill = bill.m[cur]||0, curCost = costM(cur), curMarg = curBill - curCost;
     var head = '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:8px;">'
       + '<div style="background:var(--gnd);border-radius:9px;padding:8px;text-align:center;"><div style="font-size:9px;color:var(--t3);">이번 달 마진</div><div style="font-size:17px;font-weight:800;color:'+(curMarg>=0?'var(--gn)':'var(--rd)')+';font-family:var(--fn);">'+ $f(curMarg) +'</div><div style="font-size:8px;color:var(--t3);margin-top:1px;">마진율 '+ pct(curMarg,curBill) +'%</div></div>'
       + '<div style="background:var(--acd);border-radius:9px;padding:8px;text-align:center;"><div style="font-size:9px;color:var(--t3);">이번 달 청구(DC)</div><div style="font-size:17px;font-weight:800;color:var(--ac);font-family:var(--fn);">'+ $f(curBill) +'</div></div>'
-      + '<div style="background:var(--sf2);border-radius:9px;padding:8px;text-align:center;"><div style="font-size:9px;color:var(--t3);">이번 달 비용</div><div style="font-size:17px;font-weight:800;color:var(--t2);font-family:var(--fn);">'+ $f(curCost) +'</div><div style="font-size:8px;color:var(--t3);margin-top:1px;">드라이버+서브</div></div>'
+      + '<div style="background:var(--sf2);border-radius:9px;padding:8px;text-align:center;"><div style="font-size:9px;color:var(--t3);">이번 달 비용</div><div style="font-size:17px;font-weight:800;color:var(--t2);font-family:var(--fn);">'+ $f(curCost) +'</div><div style="font-size:8px;color:var(--t3);margin-top:1px;">드라이버+서브'+(vcM(cur)?'+차량비':'')+'</div></div>'
       + '</div>';
     // 월별 마진 막대
     var maxBill = Math.max.apply(null, recent.map(function(m){ return bill.m[m]||0; })) || 1;
     var bars = recent.map(function(m){
-      var b = bill.m[m]||0, c = costOf('m',m), mg = b-c;
+      var b = bill.m[m]||0, c = costM(m), mg = b-c;
       var wC = Math.round(c/maxBill*100), wM = Math.round(Math.max(mg,0)/maxBill*100);
       return '<div style="display:flex;align-items:center;gap:8px;font-size:11px;padding:2px 0;">'
         + '<span style="width:34px;color:var(--t3);">'+ mLabel(m) +'</span>'
@@ -4715,12 +4773,13 @@ async function renderMargin(){
         + '<div style="display:flex;font-size:10px;color:var(--t3);margin:0 2px 4px;"><span style="flex:1;">여행사별 마진 ('+ _mSel('margin', selM) +')</span><span style="width:64px;text-align:right;">청구</span><span style="width:58px;text-align:right;">비용</span><span style="width:64px;text-align:right;">마진</span><span style="width:36px;text-align:right;">율</span></div>'
         + alist + '</div>';
     }
+    var vehHtml = _vehMarginHtml(bill, vc, selM, $f, pct, _mx);
     el.style.display='';
     el.innerHTML = '<div class="shd" style="margin-top:14px"><div class="stl">📈 마진 분석 <span style="font-size:10px;color:var(--t3);font-weight:500;">청구(DC) − 드라이버 − 서브지급 · '+(_mx ? '전체 '+recent.length+'개월' : '최근 6개월')+'</span> '+ _dashExpBtn('margin','renderMargin') +'</div></div>'
       + '<div class="crd" style="padding:12px;">' + head
       + '<div style="display:flex;justify-content:space-between;font-size:10px;color:var(--t3);margin:6px 2px 4px;"><span>월별 마진 <span style="opacity:.7;">(회색=비용, 초록/빨강=마진)</span></span><span>마진 · 율</span></div>' + bars
-      + agHtml
-      + '<div style="font-size:9px;color:var(--t3);margin-top:8px;">※ 전부 DC(자회사) 빌링 기준. 서브 직접 빌링 운행은 제외. 청구는 가격표, 비용은 calcSubReport 기준.</div>'
+      + agHtml + vehHtml
+      + '<div style="font-size:9px;color:var(--t3);margin-top:8px;">※ 전부 DC(자회사) 빌링 기준. 서브 직접 빌링 운행은 제외. 청구는 가격표, 비용은 calcSubReport 기준. 월 비용에는 차량비(주유·톨·정비, GST 제외)가 입력된 달만 포함 — 여행사별 마진은 차량비 제외.</div>'
       + '</div>';
   } catch(e){ console.warn('[마진분석] 렌더 실패:', e); el.style.display='none'; }
 }
@@ -6685,12 +6744,6 @@ async function rH(q=''){
 }
 
 // ─── Trailer Master 렌더 ───
-// ★ 트레일러 목록(rT)용 — 원래 rDash() 안에만 있어서 rT에서 ReferenceError 발생
-function fmtDays(days, dateStr){
-  const datePart = dateStr ? ' [' + fmtDate(dateStr) + ']' : '';
-  if(days<0)return'Expired (만료됨)' + datePart;
-  return days+' days ('+days+'일 남음)' + datePart;
-}
 async function rT(q=''){
   // 마스터 동기화 (이미 다른 시트들은 syncHotels에서 같이 처리되니 재진입 시 sync 생략)
   const list = DB.T.filter(t => !q || t.Trailer_Number?.toLowerCase().includes(q.toLowerCase()) || t.Owner?.toLowerCase().includes(q.toLowerCase()));
@@ -9303,8 +9356,7 @@ function _smRebuildDays(){
           //   - 10시간 코스: 09:00 ~ 19:00
           //   - 그 외: 09:00 ~ MAX HOUR + 8pm 캡
           //   공항 슬롯은 별도 처리되므로 제외
-          // ★ 미정의 함수 가드 — 없으면 시간 자동 채움만 건너뛰고 화면 갱신은 계속
-          if(typeof _schAutoFillTimesFromCourse === 'function') _schAutoFillTimesFromCourse(i, k);
+          _schAutoFillTimesFromCourse(i, k);
           _smRebuildDays();
         },
         onClear: () => { _schDays[i].slots[k].course = ''; }
@@ -14547,8 +14599,8 @@ function renderSettleDashboard() {
           <div style="font-size:13px;font-weight:800;color:#fcd34d;">+$${sNight.toLocaleString()}</div>
         </div>` : ''}
         <div style="border-top:1px solid rgba(255,255,255,.2);margin-top:8px;padding-top:8px;display:flex;gap:8px;justify-content:flex-end;">
-          <button onclick="previewSubSettlement('${esc(sub)}')" style="background:rgba(255,255,255,.2);border:1px solid rgba(255,255,255,.4);color:white;padding:5px 12px;border-radius:6px;font-size:11px;font-weight:700;cursor:pointer;">📄 정산서</button>
-          <button onclick="emailSubSettlement('${esc(sub)}')" style="background:rgba(255,255,255,.2);border:1px solid rgba(255,255,255,.4);color:white;padding:5px 12px;border-radius:6px;font-size:11px;font-weight:700;cursor:pointer;">✉️ 발송</button>
+          <button onclick="previewSubSettlement('${escH(sub)}')" style="background:rgba(255,255,255,.2);border:1px solid rgba(255,255,255,.4);color:white;padding:5px 12px;border-radius:6px;font-size:11px;font-weight:700;cursor:pointer;">📄 정산서</button>
+          <button onclick="emailSubSettlement('${escH(sub)}')" style="background:rgba(255,255,255,.2);border:1px solid rgba(255,255,255,.4);color:white;padding:5px 12px;border-radius:6px;font-size:11px;font-weight:700;cursor:pointer;">✉️ 발송</button>
         </div>
       </div>
 
@@ -15061,7 +15113,7 @@ async function syncLedgerEntryToSheet(entry, rowIndex){
       const json=await res.json();
       return json.row; // 새 rowIndex 반환
     }
-  }catch(e){ console.warn('Ledger sync 실패:',e);}
+  }catch(e){ _fail();console.warn('Ledger sync 실패:',e);}
 }
 
 async function deleteLedgerEntryFromSheet(rowIndex){
@@ -20720,7 +20772,7 @@ function _getMonday(dateStr) {
   const day = d.getDay();
   const diff = day === 0 ? -6 : 1 - day;
   d.setDate(d.getDate() + diff);
-  return toLocalISO(d);   // ★ toISOString은 UTC라 시드니에서 하루 밀림
+  return d.toISOString().slice(0,10);
 }
 
 function _weekLabel(monISO) {
@@ -22806,7 +22858,7 @@ function _showWageSelectorModal(driverName, weeks){
         </div>
         <div style="display:flex;gap:8px;align-items:center;margin-top:6px;">
           <label style="font-size:11px;color:var(--t3);flex:1;">지급일</label>
-          <input id="wages-payment-date" type="date" value="${toLocalISO(new Date())}" style="padding:6px;border:1px solid var(--bd);border-radius:6px;font-size:12px;">
+          <input id="wages-payment-date" type="date" value="${(new Date()).toISOString().slice(0,10)}" style="padding:6px;border:1px solid var(--bd);border-radius:6px;font-size:12px;">
         </div>
         <div style="display:flex;gap:8px;align-items:center;margin-top:6px;">
           <label style="font-size:11px;color:var(--t3);flex:1;">메모</label>
@@ -22849,7 +22901,7 @@ async function _submitWagePayment(driverName){
   if(!cbs.length){ _unlockBtn(_g); toast('선택된 주가 없습니다','er'); return; }
   const totalAmt = parseFloat(overlay.querySelector('#wages-payment-amount').value)||0;
   if(totalAmt <= 0){ _unlockBtn(_g); toast('지급액을 입력하세요','er'); return; }
-  const paymentDate = overlay.querySelector('#wages-payment-date').value || toLocalISO(new Date());
+  const paymentDate = overlay.querySelector('#wages-payment-date').value || (new Date()).toISOString().slice(0,10);
   const note = (overlay.querySelector('#wages-payment-note').value || '').trim();
 
   // 선택된 주들에 비례 분배 (조정된 totalAmt 기준)
@@ -26385,7 +26437,7 @@ function renderInvPreview(rows, agency, from, to) {
       return header + `<tr style="border-bottom:1px solid var(--bd);${exclStyle}" data-inv-row="${ri}">
         <td style="padding:6px;white-space:nowrap;vertical-align:top;">
           ${fmtDate(r._iso)}
-          ${_invEditMode ? `<div style="margin-top:3px;display:flex;gap:2px;flex-wrap:wrap;"><button onclick="_toggleInvExclude('${esc(rowKey)}','${esc(agency)}','${from}','${to}')" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid ${excl?'#86efac':'#fecaca'};background:${excl?'#f0fdf4':'#fef2f2'};color:${excl?'#166534':'#ef4444'};cursor:pointer;">${excl?'포함':'제외'}</button>${r._manual && r._manualId ? `<button onclick="openInvItemModal('${escH(r._manualId)}')" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid #c4b5fd;background:#f5f3ff;color:#6d28d9;cursor:pointer;">✏️</button><button onclick="deleteInvItem('${escH(r._manualId)}')" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid #fecaca;background:#fef2f2;color:#ef4444;cursor:pointer;">🗑</button>` : `<button onclick="_editInvRowAsManual(${ri})" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid #c4b5fd;background:#f5f3ff;color:#6d28d9;cursor:pointer;">✏️</button><button onclick="_deleteInvRow('${esc(rowKey)}','${esc(agency)}','${from}','${to}')" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid #fecaca;background:#fef2f2;color:#ef4444;cursor:pointer;">🗑</button>`}</div>` : ''}
+          ${_invEditMode ? `<div style="margin-top:3px;display:flex;gap:2px;flex-wrap:wrap;"><button onclick="_toggleInvExclude('${escH(rowKey)}','${escH(agency)}','${from}','${to}')" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid ${excl?'#86efac':'#fecaca'};background:${excl?'#f0fdf4':'#fef2f2'};color:${excl?'#166534':'#ef4444'};cursor:pointer;">${excl?'포함':'제외'}</button>${r._manual && r._manualId ? `<button onclick="openInvItemModal('${escH(r._manualId)}')" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid #c4b5fd;background:#f5f3ff;color:#6d28d9;cursor:pointer;">✏️</button><button onclick="deleteInvItem('${escH(r._manualId)}')" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid #fecaca;background:#fef2f2;color:#ef4444;cursor:pointer;">🗑</button>` : `<button onclick="_editInvRowAsManual(${ri})" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid #c4b5fd;background:#f5f3ff;color:#6d28d9;cursor:pointer;">✏️</button><button onclick="_deleteInvRow('${escH(rowKey)}','${escH(agency)}','${from}','${to}')" style="font-size:9px;padding:2px 6px;border-radius:4px;border:1px solid #fecaca;background:#fef2f2;color:#ef4444;cursor:pointer;">🗑</button>`}</div>` : ''}
         </td>
         <td style="padding:6px;vertical-align:top;">
           ${r.Tour_Code ? `<div style="font-family:monospace;font-size:10px;color:var(--ac);font-weight:700;">${escH(r.Tour_Code)}</div>` : ''}
@@ -26397,9 +26449,9 @@ function renderInvPreview(rows, agency, from, to) {
           ${r.Pickup||r.Dropoff ? `<div style="font-size:10px;color:var(--ac);margin-top:1px;">📍 ${escH(r.Pickup||'—')} → ${escH(r.Dropoff||'—')}</div>` : ''}
         </td>
         ${_invEditMode && !excl ? `
-        <td style="padding:4px 2px;text-align:right;vertical-align:top;"><input type="number" value="${oBase}" step="1" style="width:60px;text-align:right;font-size:11px;padding:3px 4px;border:1px solid var(--bd);border-radius:8px;background:var(--sf);" onchange="_setInvOverride('${esc(rowKey)}','base',this.value,'${esc(agency)}','${from}','${to}')"></td>
-        <td style="padding:4px 2px;text-align:right;vertical-align:top;"><input type="number" value="${oOT}" step="1" style="width:50px;text-align:right;font-size:11px;padding:3px 4px;border:1px solid var(--bd);border-radius:8px;background:var(--sf);" onchange="_setInvOverride('${esc(rowKey)}','ot',this.value,'${esc(agency)}','${from}','${to}')"></td>
-        <td style="padding:4px 2px;text-align:right;vertical-align:top;"><input type="number" value="${oExtra}" step="1" style="width:50px;text-align:right;font-size:11px;padding:3px 4px;border:1px solid var(--bd);border-radius:8px;background:var(--sf);" onchange="_setInvOverride('${esc(rowKey)}','extra',this.value,'${esc(agency)}','${from}','${to}')"></td>
+        <td style="padding:4px 2px;text-align:right;vertical-align:top;"><input type="number" value="${oBase}" step="1" style="width:60px;text-align:right;font-size:11px;padding:3px 4px;border:1px solid var(--bd);border-radius:8px;background:var(--sf);" onchange="_setInvOverride('${escH(rowKey)}','base',this.value,'${escH(agency)}','${from}','${to}')"></td>
+        <td style="padding:4px 2px;text-align:right;vertical-align:top;"><input type="number" value="${oOT}" step="1" style="width:50px;text-align:right;font-size:11px;padding:3px 4px;border:1px solid var(--bd);border-radius:8px;background:var(--sf);" onchange="_setInvOverride('${escH(rowKey)}','ot',this.value,'${escH(agency)}','${from}','${to}')"></td>
+        <td style="padding:4px 2px;text-align:right;vertical-align:top;"><input type="number" value="${oExtra}" step="1" style="width:50px;text-align:right;font-size:11px;padding:3px 4px;border:1px solid var(--bd);border-radius:8px;background:var(--sf);" onchange="_setInvOverride('${escH(rowKey)}','extra',this.value,'${escH(agency)}','${from}','${to}')"></td>
         ` : `
         <td style="padding:6px;text-align:right;white-space:nowrap;">$${oBase.toLocaleString()}</td>
         <td style="padding:6px;text-align:right;white-space:nowrap;vertical-align:top;">
@@ -27174,7 +27226,7 @@ function _showPaymentReceiptConfirm(txnRow){
 
   // 같은 여행사의 미납 인보이스 목록 (이번 건 포함, 잔액 > 0)
   const terms = (typeof getPaymentTermsForAgency==='function') ? getPaymentTermsForAgency(agency) : 14;
-  const todayISO = toLocalISO(new Date());
+  const todayISO = new Date().toISOString().slice(0,10);
   const unpaid = (_invHistoryCache||[])
     .filter(inv => {
       if(String(inv.Agency||'').trim().toLowerCase() !== agency.toLowerCase()) return false;
@@ -27190,8 +27242,8 @@ function _showPaymentReceiptConfirm(txnRow){
       const issuedISO = (typeof parseToISO==='function') ? parseToISO(inv.IssuedDate||'') : '';
       let dueISO = '';
       if(issuedISO){
-        const d = new Date(String(issuedISO).slice(0,10)+'T00:00:00'); d.setDate(d.getDate()+terms);
-        dueISO = toLocalISO(d);   // ★ 서머타임 경계에서 하루 빠지던 문제
+        const d = new Date(issuedISO); d.setDate(d.getDate()+terms);
+        dueISO = d.toISOString().slice(0,10);
       }
       return { invNum: inv.InvNumber||'', issuedISO, dueISO, total, paid, bal,
                overdue: dueISO && dueISO < todayISO };
@@ -27502,7 +27554,7 @@ async function generateDraftInvoices(force=false){
     });
 
     // 5. 종료된 일정 검출 (오늘 기준)
-    const todayISO = toLocalISO(new Date());
+    const todayISO = new Date().toISOString().slice(0,10);
     const endedSchedules = _schCache.filter(s => {
       const status = String(s.Status||'scheduled').toLowerCase();
       // 이미 발행/결제된 일정은 제외
@@ -27737,7 +27789,7 @@ function renderInvHistory() {
     const day = d.getDay(); // 0=Sun,1=Mon,...
     const diff = day === 0 ? -6 : 1 - day; // 월요일까지의 차이
     d.setDate(d.getDate() + diff);
-    const monISO = toLocalISO(d); // 주 시작 월요일 (★ 로컬 날짜)
+    const monISO = d.toISOString().slice(0,10); // 주 시작 월요일
     if(!weekMap[monISO]) weekMap[monISO]=[];
     weekMap[monISO].push(inv);
   });
@@ -28467,7 +28519,7 @@ async function markAsSent(invNumber) {
     toast('✉️ ' + invNumber + ' 발송완료 표시','ok');
     _invHistoryCache = null;
     await loadInvHistory(true);
-  } catch(e) { toast('⚠️ 상태 변경 실패: ' + e.message, 'er'); }
+  } catch(e) { _fail(); toast('⚠️ 상태 변경 실패: ' + e.message, 'er'); }
 }
 
 async function updateInvStatus(invNumber, status, field) {
@@ -31093,7 +31145,7 @@ async function clearDREtc(rowIdx){
     const data = await res.json();
     if(!data.ok) throw new Error(data.error||'서버 오류');
     toast('ETC 삭제 완료','ok');
-    _drCache = null; loadDR(true);   // ★ renderDailyReports는 없는 함수였음
+    _drCache = null; renderDailyReports();
   } catch(e){ toast('ETC 삭제 실패: '+e.message,'er'); }
 }
 
@@ -32104,7 +32156,7 @@ function _refreshWageView(){
     if (balDetailModal && balDetailModal.style.display !== 'none' && typeof renderBalDetail === 'function') {
       renderBalDetail();
     }
-  } catch(e){ console.warn('[_refreshWageView] balance sync:', e); }
+  } catch(e){ _fail(); console.warn('[_refreshWageView] balance sync:', e); }
 }
 
 async function saveWageEntry(){
@@ -33775,7 +33827,7 @@ async function _applyAdminBundle(bundle){
     ESafety_Date:r.ESafety_Date||r.HVIS_Date||'',  // 이전 HVIS_Date 호환
     Notes:String(r.Notes||'').trim(),
     Active:String(r.Active||'Y').trim(),
-    Rental_Fee:(r.Rental_Fee===''||r.Rental_Fee==null||isNaN(Number(r.Rental_Fee)))?30:Number(r.Rental_Fee)  // ★ 사용료 ($/회), 빈칸만 기본 30 (0 허용)
+    Rental_Fee:Number(r.Rental_Fee)||30  // ★ 사용료 ($/회), 미설정 시 기본 30
   })).filter(r=>r.Trailer_Number);
   // ── M_PriceClient → DB.PC ──
   if(d.M_PriceClient?.length){
@@ -33830,6 +33882,11 @@ async function _applyAdminBundle(bundle){
       repairedDate: r.RepairedDate||'', clearDate: r.ClearDate||'', clearNoticeNo: r.ClearNoticeNo||''
     })));
   } else { setHvisBookingsCache([]); }
+  // ── Vehicle_Expenses (주유·톨 등 차량 운영비) ★ 2026-12-19 ──
+  window._vehExpenses = (d.Vehicle_Expenses||[]).map(function(r){ return {
+    date: String(r.Date||''), rego: String(r.Rego||'').trim().toUpperCase(), cat: String(r.Category||''),
+    amt: Number(r.Amount)||0, ex: (r.AmountExGST!==''&&r.AmountExGST!=null) ? (Number(r.AmountExGST)||0) : (Number(r.Amount)||0)/1.1,
+    litres: Number(r.Litres)||0 }; });
   // ── Maint_Records ──
   if(d.Maint_Records?.length) {
     setMaintRecordsCache(d.Maint_Records.map(r=>({
@@ -34531,7 +34588,7 @@ async function apiDeleteMaster(sheetName, rowIndex){
       window._psLastSync=0;
       syncSub().then(()=>{ if(ST.subTab==='rates') rSub(); });
     }
-  } catch(e){ console.error('apiDeleteMaster error:', e); }
+  } catch(e){ _fail(); console.error('apiDeleteMaster error:', e); }
 }
 
 async function savePCToSheets(){
@@ -35753,29 +35810,20 @@ async function toggleRosterCell(driver, dateISO, currentStatus){
 
   // 즉시 UI 업데이트 (낙관적)
   const existingIdx = _rosterData.findIndex(r=>r.Driver===driver && r.Date===dateISO);
-  const _prevStatus = existingIdx >= 0 ? _rosterData[existingIdx].Status : null;
   if(existingIdx >= 0) _rosterData[existingIdx].Status = nextStatus;
   else _rosterData.push({Driver:driver, Date:dateISO, Status:nextStatus});
   renderLeaveAvailGrid();
-  // ★ 저장 실패 시 화면 원복 (낙관적 업데이트 되돌리기)
-  const _revertRoster = (msg) => {
-    const i2 = _rosterData.findIndex(r=>r.Driver===driver && r.Date===dateISO);
-    if(i2 >= 0){ if(_prevStatus === null) _rosterData.splice(i2,1); else _rosterData[i2].Status = _prevStatus; }
-    renderLeaveAvailGrid();
-    toast('⚠️ 근무표 저장 실패: ' + msg, 'er');
-  };
 
   // 서버에 저장
   try{
     const res = await fetch(APPS_SCRIPT_URL, {
       method:'POST',
-      headers:{'Content-Type':'text/plain'},   // ★ application/json은 CORS preflight로 GAS에서 차단됨
-      redirect:'follow',
-      body:JSON.stringify({action:'update_roster_cell', driver, date:dateISO, status:nextStatus, _user:(typeof getAdminUser==='function'?getAdminUser():'admin')})   // ★ _currentUser는 미정의 변수였음
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({action:'update_roster_cell', driver, date:dateISO, status:nextStatus, _user:_currentUser||'admin'})
     });
     const json = await res.json();
-    if(!json?.ok){ console.warn('updateRosterCell failed:', json?.error); _revertRoster(json?.error||'서버 오류'); }
-  }catch(e){ console.warn('toggleRosterCell error:', e); _revertRoster(e.message||String(e)); }
+    if(!json?.ok) console.warn('updateRosterCell failed:', json?.error);
+  }catch(e){ console.warn('toggleRosterCell error:', e); }
 }
 
 function setLeaveFilter(f){
@@ -36437,11 +36485,11 @@ function initQuotation() {
       '<option value="__custom__">✏️ 직접 입력...</option>';
   }
   if (!document.getElementById('quo-date')?.value) {
-    document.getElementById('quo-date').value = toLocalISO(new Date());
+    document.getElementById('quo-date').value = new Date().toISOString().slice(0,10);
   }
   if (!document.getElementById('quo-valid')?.value) {
     const d = new Date(); d.setDate(d.getDate()+30);
-    document.getElementById('quo-valid').value = toLocalISO(d);
+    document.getElementById('quo-valid').value = d.toISOString().slice(0,10);
   }
   _quoLoadItems();
   renderQuoItemList();
@@ -37411,7 +37459,7 @@ function renderWeeklyPayroll(){
       ? '🚐 \uCC28\uC8FC \uC9C1\uC811 \uC9C0\uAE09'
       : (isPaid ? '✅ \uC790\uC0AC \uC815\uC0B0\uC644\uB8CC' : '💰 \uC790\uC0AC \uC9C0\uAE09\uD544\uC694');
 
-    return `<div style="background:${bg};border:1px solid ${bc}22;border-left:4px solid ${bc};border-radius:10px;padding:12px 14px;margin-bottom:8px;cursor:pointer;" onclick="selectWageDriver('${esc(d.drv)}','${mon}')">
+    return `<div style="background:${bg};border:1px solid ${bc}22;border-left:4px solid ${bc};border-radius:10px;padding:12px 14px;margin-bottom:8px;cursor:pointer;" onclick="selectWageDriver('${escH(d.drv)}','${mon}')">
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <div style="flex:1;">
           <div style="font-size:14px;font-weight:800;color:var(--t1);">${escH(d.drv)}</div>
