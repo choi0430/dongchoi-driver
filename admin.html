@@ -4724,6 +4724,15 @@ function vySetRange(kind){
   else { var n = +kind; window._vyFrom = _vyShift(end, -(n-1)); window._vyTo = end; }
   renderVehYear();
 }
+// 숨긴 차량 (이 기기에 저장) — 표·합계에서 제외
+function _vyHidden(){ if(!window._vyHide){ try{ window._vyHide = JSON.parse(localStorage.getItem('dc_vy_hide')||'[]'); }catch(e){ window._vyHide = []; } } return window._vyHide; }
+function vyToggle(rg){
+  var h = _vyHidden(), i = h.indexOf(rg);
+  if(i<0) h.push(rg); else h.splice(i,1);
+  try{ localStorage.setItem('dc_vy_hide', JSON.stringify(h)); }catch(e){}
+  renderVehYear();
+}
+function vyShowAll(){ window._vyHide = []; try{ localStorage.removeItem('dc_vy_hide'); }catch(e){} renderVehYear(); }
 function vySetFromTo(which, v){
   if(which==='from') window._vyFrom = v; else window._vyTo = v;
   if(window._vyFrom > window._vyTo){ var t = window._vyFrom; window._vyFrom = window._vyTo; window._vyTo = t; }
@@ -4757,6 +4766,9 @@ async function renderVehYear(){
     var rows = Object.keys(R).map(function(k){ var o=R[k]; o.margin = o.bill - o.dr - o.fuel - o.toll - o.maint; return o; })
       .filter(function(o){ return o.bill || o.dr || o.fuel || o.toll || o.maint; })
       .sort(function(a,b){ return b.margin - a.margin; });
+    var hid = _vyHidden();
+    var hiddenRows = rows.filter(function(o){ return hid.indexOf(o.rego) >= 0; });
+    rows = rows.filter(function(o){ return hid.indexOf(o.rego) < 0; });
     var T = rows.reduce(function(t,o){ ['bill','dr','fuel','toll','maint','margin','litres','trips'].forEach(function(f){ t[f]+=o[f]; }); return t; }, {bill:0,dr:0,fuel:0,toll:0,maint:0,margin:0,litres:0,trips:0});
     // 주유·톨 데이터 없는 달 (기간 내)
     var noFT = rangeM.filter(function(m){ var x=vc.m[m]; return !x || !(x.fuel || x.toll); });
@@ -4779,7 +4791,7 @@ async function renderVehYear(){
       + th('차량','left') + th('운행') + th('청구') + th('기사·서브') + th('주유') + th('톨') + th('정비') + th('마진') + th('마진율') + th('주유 L') + '</tr>';
     var body = rows.map(function(o){
       return '<tr style="border-bottom:1px solid var(--b1);font-size:11px;font-family:var(--fn);">'
-        + '<td style="padding:5px 6px;font-weight:800;color:var(--t1);">'+escH(o.rego)+'</td>'
+        + '<td style="padding:5px 6px;font-weight:800;color:var(--t1);white-space:nowrap;"><button type="button" title="이 차량 제외" onclick="vyToggle(\''+escH(o.rego)+'\')" style="font-size:10px;width:18px;height:18px;line-height:14px;padding:0;margin-right:6px;border-radius:50%;border:1px solid var(--bd);background:var(--sf);color:var(--t3);cursor:pointer;">✕</button>'+escH(o.rego)+'</td>'
         + '<td style="padding:5px 6px;text-align:right;color:var(--t3);">'+(o.trips||'—')+'</td>'
         + cell(o.bill,'var(--ac)') + cell(o.dr) + cell(o.fuel,'#d97706') + cell(o.toll,'#7c3aed') + cell(o.maint,'#059669')
         + '<td style="padding:5px 6px;text-align:right;font-weight:800;color:'+(o.margin>=0?'var(--gn)':'var(--rd)')+';">'+$f(o.margin)+'</td>'
@@ -4788,16 +4800,21 @@ async function renderVehYear(){
         + '</tr>';
     }).join('');
     var foot = '<tr style="border-top:2px solid var(--bd);font-size:11px;font-family:var(--fn);font-weight:800;background:var(--sf2);">'
-      + '<td style="padding:6px;">합계</td><td style="padding:6px;text-align:right;color:var(--t3);">'+(T.trips||'—')+'</td>'
+      + '<td style="padding:6px;">합계'+(hiddenRows.length?' <span style="font-size:9px;color:var(--t3);font-weight:500;">('+rows.length+'대)</span>':'')+'</td><td style="padding:6px;text-align:right;color:var(--t3);">'+(T.trips||'—')+'</td>'
       + cell(T.bill,'var(--ac)',1) + cell(T.dr,0,1) + cell(T.fuel,'#d97706',1) + cell(T.toll,'#7c3aed',1) + cell(T.maint,'#059669',1)
       + '<td style="padding:6px;text-align:right;color:'+(T.margin>=0?'var(--gn)':'var(--rd)')+';">'+$f(T.margin)+'</td>'
       + '<td style="padding:6px;text-align:right;color:var(--t3);">'+pct(T.margin,T.bill)+'</td>'
       + '<td style="padding:6px;text-align:right;color:var(--t3);">'+(T.litres?Math.round(T.litres).toLocaleString():'—')+'</td></tr>';
+    var hidHtml = hiddenRows.length
+      ? '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-bottom:8px;font-size:10px;color:var(--t3);">제외된 차량 <span style="opacity:.7;">(눌러서 다시 포함)</span>'
+        + hiddenRows.map(function(o){ return '<button type="button" onclick="vyToggle(\''+escH(o.rego)+'\')" style="font-size:10px;padding:2px 8px;border-radius:10px;border:1px dashed var(--bd);background:var(--sf2);color:var(--t2);cursor:pointer;text-decoration:line-through;">'+escH(o.rego)+'</button>'; }).join('')
+        + '<button type="button" onclick="vyShowAll()" style="font-size:10px;padding:2px 8px;border-radius:10px;border:1px solid var(--bd);background:var(--sf);color:var(--ac);cursor:pointer;font-weight:700;">전체 보기</button></div>'
+      : '';
     var warn = noFT.length
       ? '<div style="font-size:10px;color:var(--or);margin-top:6px;">⚠️ 주유·톨 데이터가 없는 달: '+noFT.map(function(m){ return _dashMLabel(m,true); }).join(', ')+' — 이 달들은 주유·톨이 빠져 마진이 높게 보입니다.</div>' : '';
     el.style.display='';
     el.innerHTML = '<div class="shd" style="margin-top:14px"><div class="stl">🚌 차량별 기간 마진 <span style="font-size:10px;color:var(--t3);font-weight:500;">'+_dashMLabel(from,true)+' ~ '+_dashMLabel(to,true)+' · '+rangeM.length+'개월 · GST 제외</span></div></div>'
-      + '<div class="crd" style="padding:12px;">' + ctrl
+      + '<div class="crd" style="padding:12px;">' + ctrl + hidHtml
       + (rows.length ? '<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;min-width:680px;"><thead>'+head+'</thead><tbody>'+body+'</tbody><tfoot>'+foot+'</tfoot></table></div>'
                      : '<div style="font-size:12px;color:var(--t3);padding:10px;">이 기간에 데이터가 없습니다.</div>')
       + warn
