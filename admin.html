@@ -535,6 +535,8 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--tx);font-
     .alert-group-header:first-child{margin-top:0;}
   </style>
   <div id="als"></div>
+  <!-- 📝 드라이버 기타(ETC) 확인 ★ 2026-12-20 -->
+  <div id="drv-etc" style="display:none;"></div>
 
   <!-- ⚠️ 단가 누락 (M_PriceClient 단가 없음) — 없으면 자동 숨김 -->
   <div id="ta-check" style="display:none;"></div>
@@ -4977,6 +4979,153 @@ async function renderRevStats(){
   } catch(e){ console.warn('[매출리포트] 렌더 실패:', e); el.style.display='none'; }
 }
 
+// ═══════════════════════════════════════════════════════════════════════
+// ★ 2026-12-20 📝 드라이버 기타(ETC) 확인 — 드라이버가 리포트 ETC 란에 적은 금액·내용을 대시보드에 모아 보기
+//   · ETC 금액은 드라이버 실수령에 포함됨 / 여행사 청구는 관리자가 '청구 포함'을 켤 때만
+//   · '확인' 표시: Invoice_Overrides 시트 (RowKey='dcetcchk_<리포트키>', Value=확인 시각)
+// ═══════════════════════════════════════════════════════════════════════
+window._deDays = window._deDays || 60;
+window._deAll = false;   // false = 미확인만
+window._deMemo = (function(){ try { return localStorage.getItem('dc_de_memo') === '1'; } catch(e){ return false; } })();
+function _deKey(r){
+  const iso = String((typeof parseToISO === 'function' ? parseToISO(r.Date||'') : '') || r.Date || '').slice(0,10);
+  const raw = iso + '|' + String(r.Driver||'').trim() + '|' + String(r.Rego||'').trim() + '|' + String(r.Submitted||'').trim();
+  return 'dcetcchk_' + raw.replace(/[^0-9A-Za-z가-힣|\-]/g, '');
+}
+function deSet(kind, v){
+  if(kind === 'days') window._deDays = Number(v) || 60;
+  else if(kind === 'all') window._deAll = !!v;
+  else if(kind === 'memo'){ window._deMemo = !!v; try { localStorage.setItem('dc_de_memo', v ? '1' : '0'); } catch(e){} }
+  renderDrvEtc();
+}
+async function deCheck(key, btn){
+  const g = _lockBtn(btn, '⏳');
+  if(!g) return;
+  try {
+    if(!window._invoiceOverrides) window._invoiceOverrides = {};
+    const done = !!window._invoiceOverrides[key];
+    const val = 'OK ' + toLocalISO(new Date()) + ' ' + new Date().toTimeString().slice(0,5);
+    if(done) delete window._invoiceOverrides[key]; else window._invoiceOverrides[key] = val;
+    const body = done ? {action:'delete_invoice_override', rowKey:key} : {action:'save_invoice_override', rowKey:key, value:val};
+    const res = await fetch(APPS_SCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain'}, redirect:'follow', body: JSON.stringify(body)});
+    const j = await res.json().catch(function(){ return {ok:false}; });
+    if(!j || j.ok === false){
+      if(done) window._invoiceOverrides[key] = val; else delete window._invoiceOverrides[key];
+      throw new Error((j && j.error) || '저장 실패');
+    }
+    _unlockBtn(g);
+    renderDrvEtc();
+  } catch(e){
+    _unlockBtn(g);
+    toast('확인 저장 실패: ' + (e && e.message || e), 'er');
+  }
+}
+async function deCheckAll(btn){
+  const keys = (window._deVisibleKeys || []).filter(function(k){ return !(window._invoiceOverrides||{})[k]; });
+  if(!keys.length) return;
+  if(!confirm('보이는 ' + keys.length + '건을 모두 확인 처리할까요?')) return;
+  const g = _lockBtn(btn, '⏳ 처리 중...');
+  if(!g) return;
+  try {
+    if(!window._invoiceOverrides) window._invoiceOverrides = {};
+    const val = 'OK ' + toLocalISO(new Date()) + ' ' + new Date().toTimeString().slice(0,5);
+    const res = await fetch(APPS_SCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain'}, redirect:'follow',
+      body: JSON.stringify({action:'bulk_save_invoice_overrides', items: keys.map(function(k){ return {rowKey:k, value:val}; })})});
+    const j = await res.json().catch(function(){ return {ok:false}; });
+    if(!j || j.ok === false) throw new Error((j && j.error) || '저장 실패');
+    keys.forEach(function(k){ window._invoiceOverrides[k] = val; });
+    _unlockBtn(g);
+    toast(keys.length + '건 확인 완료', 'ok');
+    renderDrvEtc();
+  } catch(e){
+    _unlockBtn(g);
+    toast('일괄 확인 실패: ' + (e && e.message || e), 'er');
+  }
+}
+function deToggleBill(etcKey){
+  try { toggleEtcOverride(etcKey); } catch(e){ toast('청구 포함 변경 실패', 'er'); return; }
+  try { _billMemo = null; _billMemoRef = null; } catch(e){}
+  renderDrvEtc();
+}
+async function renderDrvEtc(){
+  const el = document.getElementById('drv-etc');
+  if(!el) return;
+  try {
+    if(typeof _schEnsureDRCache === 'function'){ try { await _schEnsureDRCache(); } catch(e){} }
+    if(!Array.isArray(_drCache) || !_drCache.length){ el.style.display = 'none'; el.innerHTML = ''; return; }
+    const ov = window._invoiceOverrides || {};
+    const cutoff = new Date(); cutoff.setDate(cutoff.getDate() - window._deDays);
+    const cut = toLocalISO(cutoff);
+    const list = [];
+    _drCache.forEach(function(r){
+      const iso = String(parseToISO(r.Date||'') || '').slice(0,10);
+      if(!iso || iso < cut) return;
+      const etc = parseFloat(r.Etc) || 0;
+      const desc = String(r.Etc_Desc||'').trim();
+      const memo = String(r.Remarks||'').trim();
+      const hasEtc = etc !== 0 || !!desc;
+      if(!hasEtc && !(window._deMemo && memo)) return;
+      const key = _deKey(r);
+      const checked = ov[key] || '';
+      if(!window._deAll && checked) return;
+      let b = null; try { b = taBreakdown(r); } catch(e){}
+      list.push({r: r, iso: iso, etc: etc, desc: desc, memo: memo, hasEtc: hasEtc, key: key, checked: checked,
+        etcKey: b && b._etcKey ? b._etcKey : '', billed: !!(b && (b.etcTA||0) > 0)});
+    });
+    // 전체 미확인 건수 (필터와 무관하게 헤더 표시)
+    let unchecked = 0, uncheckedAmt = 0;
+    _drCache.forEach(function(r){
+      const iso = String(parseToISO(r.Date||'') || '').slice(0,10);
+      if(!iso || iso < cut) return;
+      const etc = parseFloat(r.Etc) || 0, desc = String(r.Etc_Desc||'').trim();
+      if(!(etc !== 0 || desc)) return;
+      if(ov[_deKey(r)]) return;
+      unchecked++; uncheckedAmt += etc;
+    });
+    list.sort(function(a,b){ return b.iso.localeCompare(a.iso) || String(a.r.Driver||'').localeCompare(String(b.r.Driver||'')); });
+    window._deVisibleKeys = list.map(function(x){ return x.key; });
+    const $f = function(v){ return '$' + (Number(v)||0).toLocaleString('en-AU', {minimumFractionDigits:0, maximumFractionDigits:2}); };
+    const btn = function(on, onclick, lbl){ return '<button type="button" onclick="' + onclick + '" style="font-size:10px;padding:3px 8px;border-radius:6px;border:1px solid var(--bd);cursor:pointer;font-weight:700;' + (on ? 'background:var(--ac);color:#fff;border-color:var(--ac);' : 'background:var(--sf);color:var(--t2);') + '">' + lbl + '</button>'; };
+    const ctrl = '<div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-top:6px;">'
+      + btn(window._deDays === 14, 'deSet(\'days\',14)', '2주') + btn(window._deDays === 30, 'deSet(\'days\',30)', '30일') + btn(window._deDays === 60, 'deSet(\'days\',60)', '60일') + btn(window._deDays === 120, 'deSet(\'days\',120)', '120일')
+      + '<span style="width:6px;"></span>' + btn(!window._deAll, 'deSet(\'all\',false)', '미확인만') + btn(window._deAll, 'deSet(\'all\',true)', '전체')
+      + '<label style="font-size:10px;color:var(--t2);display:inline-flex;align-items:center;gap:3px;margin-left:4px;cursor:pointer;"><input type="checkbox"' + (window._deMemo ? ' checked' : '') + ' onchange="deSet(\'memo\',this.checked)"> 메모(Remarks)만 있는 리포트도</label>'
+      + (list.some(function(x){ return !x.checked; }) ? '<button type="button" onclick="deCheckAll(this)" style="margin-left:auto;font-size:10px;padding:3px 8px;border-radius:6px;border:1px solid #86efac;background:#f0fdf4;color:#166534;cursor:pointer;font-weight:700;">✓ 보이는 것 모두 확인</button>' : '')
+      + '</div>';
+    const title = unchecked
+      ? '<div class="stl" style="color:#b45309;">📝 드라이버 기타(ETC) 확인 — 미확인 ' + unchecked + '건 · ' + $f(uncheckedAmt) + '</div>'
+      : '<div class="stl" style="color:var(--gn);">📝 드라이버 기타(ETC) 확인 — 미확인 없음</div>';
+    const sub = '<div class="ssb">드라이버가 리포트 ETC 란에 적은 금액·내용 (최근 ' + window._deDays + '일). ETC 금액은 드라이버 실수령에 포함되고, 여행사 청구는 \'청구 포함\'을 켤 때만 들어갑니다. 확인하면 목록에서 빠집니다.</div>';
+    let rowsHtml = '';
+    if(!list.length){
+      rowsHtml = '<div style="font-size:11px;color:var(--t3);text-align:center;padding:10px;">' + (window._deAll ? '기간 내 ETC 기록이 없습니다.' : '확인할 항목이 없습니다 ✓') + '</div>';
+    } else {
+      rowsHtml = list.slice(0, 60).map(function(x){
+        const r = x.r;
+        const billBtn = (x.etcKey && x.etc > 0)
+          ? '<button type="button" onclick="deToggleBill(\'' + escH(x.etcKey) + '\')" title="여행사 인보이스에 ETC 금액 포함 여부" style="font-size:10px;padding:2px 7px;border-radius:5px;cursor:pointer;font-weight:700;border:1px solid ' + (x.billed ? '#86efac' : '#fecaca') + ';background:' + (x.billed ? '#f0fdf4' : '#fef2f2') + ';color:' + (x.billed ? '#166534' : '#b91c1c') + ';">' + (x.billed ? '✓ 청구 포함' : '✗ 청구 안 함') + '</button>'
+          : '';
+        const chkBtn = '<button type="button" onclick="deCheck(\'' + escH(x.key) + '\', this)" style="font-size:10px;padding:2px 8px;border-radius:5px;cursor:pointer;font-weight:700;border:1px solid ' + (x.checked ? 'var(--bd)' : '#93c5fd') + ';background:' + (x.checked ? 'var(--sf2)' : '#eff6ff') + ';color:' + (x.checked ? 'var(--t3)' : '#1d4ed8') + ';">' + (x.checked ? '↺ 확인 취소' : '✓ 확인') + '</button>';
+        const openBtn = r._rowIndex ? '<button type="button" onclick="openDREdit(' + Number(r._rowIndex) + ')" style="font-size:10px;padding:2px 7px;border-radius:5px;cursor:pointer;border:1px solid var(--bd);background:var(--sf);color:var(--t2);">리포트</button>' : '';
+        return '<div style="padding:6px 0;border-bottom:1px solid var(--b1);' + (x.checked ? 'opacity:.55;' : '') + '">'
+          + '<div style="display:flex;gap:6px;align-items:baseline;flex-wrap:wrap;font-size:11px;">'
+          + '<b style="font-family:var(--fn);">' + escH(x.iso.slice(5).replace('-','/')) + '</b>'
+          + '<b>' + escH(r.Driver||'') + '</b>'
+          + '<span style="color:var(--t3);">' + escH(r.Rego||'') + ' · ' + escH(r.Agency||'') + (r.Tour_Code ? ' · ' + escH(r.Tour_Code) : '') + (r.Attraction ? ' · ' + escH(r.Attraction) : '') + '</span>'
+          + (x.hasEtc ? '<span style="margin-left:auto;font-family:var(--fn);font-weight:800;color:' + (x.etc < 0 ? 'var(--rd)' : '#b45309') + ';">ETC ' + $f(x.etc) + '</span>' : '<span style="margin-left:auto;font-size:10px;color:var(--t3);">메모만</span>')
+          + '</div>'
+          + (x.desc ? '<div style="font-size:12px;color:var(--t1);margin:3px 0 0 2px;white-space:pre-wrap;word-break:break-word;">📝 ' + escH(x.desc) + '</div>' : (x.hasEtc ? '<div style="font-size:11px;color:#dc2626;margin:3px 0 0 2px;">⚠ ETC 금액만 있고 내용 설명 없음 — 드라이버에게 확인 필요</div>' : ''))
+          + (x.memo && (window._deMemo || x.hasEtc) ? '<div style="font-size:11px;color:var(--t2);margin:2px 0 0 2px;white-space:pre-wrap;word-break:break-word;">💬 ' + escH(x.memo) + '</div>' : '')
+          + '<div style="display:flex;gap:5px;justify-content:flex-end;margin-top:4px;align-items:center;">'
+          + (x.checked ? '<span style="font-size:9px;color:var(--t3);margin-right:auto;">확인 ' + escH(String(x.checked).replace(/^OK\s*/,'').slice(0,16)) + '</span>' : '')
+          + billBtn + openBtn + chkBtn + '</div></div>';
+      }).join('') + (list.length > 60 ? '<div style="font-size:10px;color:var(--t3);text-align:center;padding-top:6px;">외 ' + (list.length - 60) + '건 더 — 기간을 줄이거나 확인 처리하세요</div>' : '');
+    }
+    el.style.display = '';
+    el.innerHTML = '<div class="shd" style="margin-top:10px">' + title + sub + ctrl + '</div><div class="crd" style="padding:8px 12px;">' + rowsHtml + '</div>';
+  } catch(e){ console.warn('[드라이버 ETC 확인]', e); el.style.display = 'none'; }
+}
+
 // ⚠️ 청구액 점검 — 저장된 Total_TA 와 가격표(M_PriceClient) 계산값(calcAgencyTA)이 다른 운행 목록.
 //   고쳐서 저장하면 두 값이 수렴 → 나중엔 저장 청구액을 믿고 쓸 수 있게 됨. (독립 렌더·읽기전용)
 function renderTAMismatch(){
@@ -5301,7 +5450,8 @@ function rDash(){
   try { renderOpsStats(); } catch(e){}   // 📊 운행 통계 (독립 렌더 — 실패해도 대시보드 영향 없음)
   try { renderWageStats(); } catch(e){}  // 👤 드라이버별 웨이지 (독립 렌더)
   try { renderMargin(); } catch(e){}     // 📈 마진 분석 (독립 렌더)
-  try { renderVehYear(); } catch(e){}    // 🚌 차량별 기간 마진 (독립 렌더)
+  try { renderVehYear(); } catch(e){}
+  try { renderDrvEtc(); } catch(e){}     // 📝 드라이버 기타(ETC) 확인 (독립 렌더)    // 🚌 차량별 기간 마진 (독립 렌더)
   try { renderRevStats(); } catch(e){}   // 💰 매출 리포트 (독립 렌더)
   // 상단 통계 카드는 제거됐지만, 마스터 그룹 카드의 카운트는 유지
   const kvEl=document.getElementById('kv'); if(kvEl) kvEl.textContent=DB.V.length;
