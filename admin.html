@@ -987,6 +987,7 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--tx);font-
       <button id="sch-cal-mode-day" class="sch-mode-tab" onclick="setScheduleCalMode('day')">일간</button>
       <button id="sch-cal-mode-week" class="sch-mode-tab on" onclick="setScheduleCalMode('week')">주간</button>
       <button id="sch-cal-mode-month" class="sch-mode-tab" onclick="setScheduleCalMode('month')">월간</button>
+      <button id="sch-cal-mode-timeline" class="sch-mode-tab" onclick="setScheduleCalMode('timeline')" title="투어별 30/60일 타임라인 · 청구/서브/기사/마진 금액 보기·수정">타임라인</button>
       <select id="sch-cal-group" onchange="renderScheduleCalendar()" style="margin-left:auto;padding:5px 8px;border-radius:6px;border:1px solid var(--b2);background:var(--sf);font-size:11px;font-family:var(--fb);">
         <option value="unified" selected>통합 (TourCode별)</option>
         <option value="agency">여행사별</option>
@@ -11098,13 +11099,14 @@ function setScheduleCalMode(mode){
   document.getElementById('sch-cal-mode-day')?.classList.toggle('on', mode === 'day');
   document.getElementById('sch-cal-mode-week').classList.toggle('on', mode === 'week');
   document.getElementById('sch-cal-mode-month').classList.toggle('on', mode === 'month');
+  document.getElementById('sch-cal-mode-timeline')?.classList.toggle('on', mode === 'timeline');
   // 일간 모드는 그룹별 표시가 의미 없으므로 선택자 숨김
   // 월간 그리드 모드도 그룹 무관 (캘린더 단일 뷰)
   const groupSel = document.getElementById('sch-cal-group');
-  if(groupSel) groupSel.style.display = (mode === 'day' || mode === 'month') ? 'none' : '';
+  if(groupSel) groupSel.style.display = (mode === 'day' || mode === 'month' || mode === 'timeline') ? 'none' : '';
   // 가로 스크롤 — 주간만 필요 (월간 그리드/일간 카드는 세로 스크롤)
   const wrap = document.getElementById('sch-cal-wrap');
-  if(wrap) wrap.style.overflowX = (mode === 'week') ? 'auto' : 'visible';
+  if(wrap) wrap.style.overflowX = (mode === 'week') ? 'auto' : 'visible';   // 타임라인은 내부 표가 가로 스크롤
   renderScheduleCalendar();
 }
 
@@ -11112,7 +11114,7 @@ function schCalNav(dir){
   const d = new Date(_schCalAnchor);
   if(_schCalMode === 'day'){
     d.setDate(d.getDate() + dir);
-  } else if(_schCalMode === 'week'){
+  } else if(_schCalMode === 'week' || _schCalMode === 'timeline'){
     d.setDate(d.getDate() + (dir * 7));
   } else {
     d.setMonth(d.getMonth() + dir);
@@ -12306,6 +12308,621 @@ function _schJumpToDay(dateStr){
 }
 
 
+// ═══════════════════════════════════════════════════════════════════════
+// ★ 2026-12-20 운행 금액 일회성 수정 — 청구(TA) · 서브(SUB) · 기사(DR)
+//   저장: Invoice_Overrides 시트 (RowKey='dcamt_<ta|sub|dr>_<날짜|투어코드|코스>', Value=금액)
+//   적용: taBreakdown(청구·인보이스) · calcSubReport(서브 지급·마진) · _calcDRFromReport(기사 급여)
+//   같은 날 같은 투어코드에서 같은 코스를 두 번 뛰면 두 운행에 같은 금액이 적용됨 (드묾)
+// ═══════════════════════════════════════════════════════════════════════
+function _pxNormCourse(c){ return String(c==null?'':c).toUpperCase().replace(/[^A-Z0-9가-힣]/g,''); }
+function _pxRunKey(dateISO, tc, course){
+  const d = String(dateISO||'').slice(0,10), t = _normTC(tc), c = _pxNormCourse(course);
+  return (/^\d{4}-\d{2}-\d{2}$/.test(d) && t && c) ? (d + '|' + t + '|' + c) : '';
+}
+function _pxRunKeyFromReport(r){
+  if(!r) return '';
+  let d = String(r._iso||'').slice(0,10);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(d)){ try { d = String(parseToISO(r.Date||r.date||'')||'').slice(0,10); } catch(e){ d = ''; } }
+  return _pxRunKey(d, (typeof pickTourCode === 'function') ? pickTourCode(r) : (r.Tour_Code||''), r.Attraction||r.tour||'');
+}
+function _pxHasAny(){
+  const ov = window._invoiceOverrides;
+  if(!ov) return false;
+  if(_pxHasAny._ref !== ov || _pxHasAny._dirty){
+    _pxHasAny._ref = ov; _pxHasAny._dirty = false;
+    _pxHasAny._v = Object.keys(ov).some(function(k){ return k.indexOf('dcamt_') === 0; });
+  }
+  return _pxHasAny._v;
+}
+function _pxOvGet(type, runKey){
+  if(!runKey || !_pxHasAny()) return null;
+  const v = window._invoiceOverrides['dcamt_' + type + '_' + runKey];
+  if(v === undefined || v === null || v === '') return null;
+  const n = parseFloat(v);
+  return isNaN(n) ? null : n;
+}
+function _pxOvForReport(type, r){
+  if(window._PX_OFF || !_pxHasAny()) return null;   // 비상 스위치: 콘솔 window._PX_OFF = true
+  return _pxOvGet(type, _pxRunKeyFromReport(r));
+}
+function _pxInvalidate(){
+  _pxHasAny._dirty = true;
+  try { _billMemo = null; _billMemoRef = null; } catch(e){}
+}
+async function _pxSaveOneOff(type, runKey, amount){
+  if(!window._invoiceOverrides) window._invoiceOverrides = {};
+  const key = 'dcamt_' + type + '_' + runKey;
+  const del = (amount === null);
+  if(del) delete window._invoiceOverrides[key]; else window._invoiceOverrides[key] = String(amount);
+  _pxInvalidate();
+  const body = del ? {action:'delete_invoice_override', rowKey:key} : {action:'save_invoice_override', rowKey:key, value:String(amount)};
+  const res = await fetch(APPS_SCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain'}, redirect:'follow', body: JSON.stringify(body)});
+  const j = await res.json().catch(function(){ return {ok:false}; });
+  if(!j || j.ok === false) throw new Error((j && j.error) || '저장 실패');
+}
+
+// ── 가격표 키 찾기 (대소문자·공백 무시) ──
+function _pxFindKey(obj, name){
+  if(!obj || !name) return null;
+  if(obj[name]) return name;
+  const low = String(name).trim().toLowerCase();
+  return Object.keys(obj).find(function(k){ return k.trim().toLowerCase() === low; }) || null;
+}
+// 요청 인승 → 가격표 구간 (기존 입력 구간 우선, 없으면 좌석수 이상 가장 작은 구간)
+function _pxSeatBucket(entry, seatNum){
+  const n = Number(seatNum) || 21;
+  const picked = entry ? _pcPickSeat(entry, n) : null;
+  if(picked) return picked;
+  return PC_SEAT_BUCKETS.find(function(k){ return Number(k) >= n; }) || '50';
+}
+// 기사 요금 인승 (실제 차량): M_Vehicles Driver_Pay_Seats → 좌석수 (50+ → 50, 26+ → 40, 22+ → 25)
+function _pxPaySeat(rego){
+  const v = (DB.V||[]).find(function(x){ return _normRego(x.Rego) === _normRego(rego); });
+  const fixed = v ? String(v.Driver_Pay_Seats||'').replace(/[^0-9]/g,'') : '';
+  if(['21','25','40','50'].indexOf(fixed) >= 0) return fixed;
+  const cap = v ? (parseInt(String(v.Capacity||'').replace(/[^0-9]/g,''),10) || 0) : 0;
+  if(!cap) return null;
+  return cap >= 50 ? '50' : cap >= 26 ? '40' : cap >= 22 ? '25' : '21';
+}
+function _pxDrBase(course, paySeat){
+  const k = _pxFindKey(DB.PD||{}, course);
+  if(!k || !paySeat) return {base:0, key:k};
+  return {base: parseFloat(DB.PD[k][paySeat] && DB.PD[k][paySeat].base) || 0, key:k};
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// ★ 2026-12-20 타임라인 보기 — 투어별 가로 타임라인 (30/60일) · 차량 소유 색상 · 금액/마진 보기
+// ═══════════════════════════════════════════════════════════════════════
+let _tlDays = (function(){ try { return Number(localStorage.getItem('dc_tl_days')) === 60 ? 60 : 30; } catch(e){ return 30; } })();
+let _tlMode = 'sch';        // 'sch' 일정 | 'ta' 청구 | 'sub' 서브 | 'dr' 기사 | 'mg' 마진
+let _tlAgency = '';
+let _tlOwner = '';
+let _tlSlotCache = {};      // id → {tour, day, slot, slotKey, amt}
+let _tlDrLoading = false;
+
+const _TL_DC_COLOR = '#f59e0b';
+const _TL_PALETTE = ['#10b981','#7c3aed','#3b82f6','#ef4444','#06b6d4','#ec4899','#84cc16','#6366f1','#14b8a6','#f97316'];
+const _tlOwnerColorMap = {};
+function _tlOwnerColor(owner){
+  if(!owner) return _TL_DC_COLOR;
+  const k = owner.toUpperCase();
+  if(!_tlOwnerColorMap[k]) _tlOwnerColorMap[k] = _TL_PALETTE[Object.keys(_tlOwnerColorMap).length % _TL_PALETTE.length];
+  return _tlOwnerColorMap[k];
+}
+function _tlSlotOwner(slot){
+  if(slot.mode === 'sub') return String(slot.subCompany||'').trim() || 'SUB';
+  const rg = String(slot.rego||'').trim();
+  if(!rg) return '';
+  const v = (DB.V||[]).find(function(x){ return _normRego(x.Rego) === _normRego(rg); });
+  const ow = v ? String(v.Owner||'').trim() : '';
+  return (ow && !DC_OWNERS.includes(ow) && !/dong\s*choi/i.test(ow)) ? ow : '';
+}
+function _tlCourseAbbr(course){
+  const c = String(course||'').replace(/\(.*?\)/g,'').trim();
+  if(!c) return '-';
+  const w = c.split(/[\s\-\/&+]+/).filter(Boolean);
+  if(w.length >= 2) return w.slice(0,3).map(function(x){ return x[0]; }).join('').toUpperCase();
+  return c.slice(0,4).toUpperCase();
+}
+
+// 한 슬롯의 청구·서브·기사 금액 — 리포트가 있으면 실제 계산, 없으면 가격표로 예상
+function _tlSlotAmounts(tour, day, slot, slotKey){
+  const date = day.date;
+  const tc = String(tour.TourCode||'').trim();
+  const course = String(slot.course||'').replace(/^[^A-Za-z0-9가-힣]+/,'').trim();
+  const seatNum = parseInt(String(tour.Seats||'').replace(/[^0-9]/g,''),10) || 21;
+  const isSubSlot = slot.mode === 'sub';
+  const rego = String(isSubSlot ? (slot.subVehicleNote||'') : (slot.rego||'')).trim();
+  const out = { date: date, tc: tc, course: course, seatNum: seatNum, rego: rego, runKey: _pxRunKey(date, tc, course),
+    actual: false, report: null, ta: 0, taBase: 0, sub: 0, subBase: 0, drv: 0, drvBase: 0,
+    isSub: false, subCo: '', paySeat: null, direct: false, taMissing: false };
+  if(typeof isBillingEntityDC === 'function' && !isBillingEntityDC(tour.BillingEntity)) out.direct = true;
+  let rep = null;
+  try { rep = (typeof _schFindDRForSlot === 'function') ? _schFindDRForSlot(date, slot, tour) : null; } catch(e){ rep = null; }
+  if(rep){
+    out.actual = true; out.report = rep;
+    const rk = _pxRunKeyFromReport(rep); if(rk) out.runKey = rk;
+    let cr = null; try { cr = calcSubReport(rep); } catch(e){}
+    let b = null; try { b = taBreakdown(rep); } catch(e){}
+    out.ta = cr ? (Number(cr.taAmount)||0) : (b ? b.total : 0);
+    out.taBase = b ? b.baseRate : 0; out.taMissing = !!(b && b._rateMissing);
+    out.isSub = !!(cr && cr.isSub); out.subCo = cr ? (cr.subOwner||'') : '';
+    if(out.isSub){ out.sub = Number(cr.subCost && cr.subCost.total)||0; out.subBase = Number(cr.subCost && cr.subCost.base)||0; }
+    else { out.drv = Number(_calcDRFromReport(rep))||0; out.drvBase = parseFloat(rep.SVC_Charge)||0; }
+    out.paySeat = String(rep.Pay_Seats||'').replace(/[^0-9]/g,'') || _pxPaySeat(rep.Rego||rego);
+  } else {
+    const pseudo = { Date: date, _iso: date, Agency: tour.Agency||'', Attraction: course, Seats: String(tour.Seats||''),
+      Pickup: slot.startPlace||'', Rego: rego, Tour_Code: tc, Time_Start: slot.startTime||'' };
+    let b = null; try { b = taBreakdown(pseudo); } catch(e){}
+    out.ta = b ? b.total : 0; out.taBase = b ? b.baseRate : 0; out.taMissing = !!(b && b._rateMissing && !b._amtOv);
+    let sc = null; try { sc = _calcSlotSubCost(tour, day, slot, slotKey); } catch(e){}
+    if(sc){
+      out.isSub = true; out.subCo = sc.subCo;
+      out.subBase = Number(sc.baseAmount != null ? sc.baseAmount : sc.amount) || 0;
+      out.sub = out.subBase + (b ? Math.max(0, b.total - b.baseRate) : 0);   // 서차지 = 청구 서차지와 동일(옵션 B)
+      const so = _pxOvGet('sub', out.runKey); if(so !== null) out.sub = so;
+    } else {
+      out.paySeat = _pxPaySeat(rego);
+      out.drvBase = _pxDrBase(course, out.paySeat).base;
+      out.drv = out.drvBase;
+      const dov = _pxOvGet('dr', out.runKey); if(dov !== null) out.drv = dov;
+    }
+  }
+  if(out.direct){ out.ta = 0; out.sub = 0; }   // 서브/파트너 직접 청구 — 우리 매출·지급 아님
+  out.taOv = _pxOvGet('ta', out.runKey) !== null;
+  out.subOv = _pxOvGet('sub', out.runKey) !== null;
+  out.drOv = _pxOvGet('dr', out.runKey) !== null;
+  out.margin = out.ta - out.sub - out.drv;
+  return out;
+}
+
+function setTimelineDays(n){ _tlDays = n === 60 ? 60 : 30; try { localStorage.setItem('dc_tl_days', String(_tlDays)); } catch(e){} renderScheduleCalendar(); }
+function setTimelineMode(m){ _tlMode = m; renderScheduleCalendar(); }
+function setTimelineFilter(kind, v){ if(kind === 'agency') _tlAgency = v; else _tlOwner = v; renderScheduleCalendar(); }
+function _tlStartDate(){
+  const d = new Date(_schCalAnchor); d.setHours(0,0,0,0);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7) - 7);   // 지난주 월요일부터
+  return d;
+}
+
+// ★ 2026-12-20 행 기준: 투어 / 차량 / 기사
+let _tlGroup = (function(){ try { const g = localStorage.getItem('dc_tl_group'); return (g === 'vehicle' || g === 'driver') ? g : 'tour'; } catch(e){ return 'tour'; } })();
+function setTimelineGroup(g){ _tlGroup = (g === 'vehicle' || g === 'driver') ? g : 'tour'; try { localStorage.setItem('dc_tl_group', _tlGroup); } catch(e){} renderScheduleCalendar(); }
+function _tlIsDCOwner(ow){ ow = String(ow||'').trim(); return !ow || DC_OWNERS.includes(ow) || /dong\s*choi/i.test(ow); }
+function _tlRowKey(tour, slot){
+  const isSub = slot.mode === 'sub';
+  if(_tlGroup === 'vehicle'){
+    if(isSub){ const v = String(slot.subVehicleNote||'').trim(); return v ? v.toUpperCase() : ('SUB · ' + (String(slot.subCompany||'').trim() || '?')); }
+    const rg = String(slot.rego||'').trim(); return rg ? rg.toUpperCase() : '(차량 미배정)';
+  }
+  if(_tlGroup === 'driver'){
+    if(isSub){ const d = String(slot.subDriver||'').trim(); return (d || '?') + ' · ' + (String(slot.subCompany||'').trim() || 'SUB'); }
+    const d = String(slot.driver||'').trim(); return d || '(기사 미배정)';
+  }
+  return tour.TourID;
+}
+function _tlShortTC(tc){ const s = String(tc||'').trim(); const p = s.split(/\s+/)[0]; return p.length > 14 ? p.slice(0,14) : p; }
+// 차량·기사 만기 표시 (기간 안에 드는 날짜만)
+function _tlRowMarkers(rowKey){
+  const out = {};
+  const add = function(iso, lbl){ if(!iso) return; (out[iso] = out[iso] || []).push(lbl); };
+  if(_tlGroup === 'vehicle'){
+    const v = (DB.V||[]).find(function(x){ return _normRego(x.Rego) === _normRego(rowKey); });
+    if(v){ add(_schToISO(v.Rego_Date), '등록만기'); add(_schToISO(v.HVIS_Date), 'HVIS'); }
+    (window._vehExpenses||[]).forEach(function(e){
+      if(_normRego(e.rego) !== _normRego(rowKey) || !e.ct) return;
+      const c = String(e.cat||'');
+      if(/insur|보험/i.test(c)) add(_schToISO(e.ct), '보험만기');
+      else if(/ctp/i.test(c)) add(_schToISO(e.ct), 'CTP만기');
+    });
+  } else if(_tlGroup === 'driver'){
+    const d = (DB.D||[]).find(function(x){ return (x.Name_KR||'').trim() === rowKey || (x.Name_EN||'').trim() === rowKey; });
+    if(d){ add(_schToISO(d.License_Expiry), '면허만기'); add(_schToISO(d.Authority_Expiry), 'Authority만기'); add(_schToISO(d.WWC_Expiry), 'WWC만기'); }
+  }
+  return out;
+}
+
+function _renderScheduleTimeline(wrap, periodEl){
+  // 리포트(실제 금액) 매칭 인덱스 — 없으면 백그라운드 로드 후 다시 그림
+  if((typeof _drCache === 'undefined' || !_drCache || !_drCache.length) && !_tlDrLoading && typeof _schEnsureDRCache === 'function'){
+    _tlDrLoading = true;
+    _schEnsureDRCache().then(function(){ try { _schBuildDRMatchIndex(); } catch(e){} _tlDrLoading = false; if(_schCalMode === 'timeline') renderScheduleCalendar(); })
+      .catch(function(){ _tlDrLoading = false; });
+  }
+  const G = _tlGroup;
+  const start = _tlStartDate();
+  const days = [];
+  for(let i = 0; i < _tlDays; i++){ const x = new Date(start); x.setDate(x.getDate() + i); days.push(toLocalISO(x)); }
+  const from = days[0], to = days[days.length - 1], today = toLocalISO(new Date());
+  const fmt = function(iso){ const p = iso.split('-'); return (+p[2]) + '/' + (+p[1]); };
+  periodEl.textContent = fmt(from) + '/' + from.slice(0,4) + ' ~ ' + fmt(to) + '/' + to.slice(0,4) + ' · ' + _tlDays + '일';
+
+  const fltDc = _schFilters.dc, fltSub = _schFilters.sub, fltPaid = _schFilters.paid;
+  const items = _schGetAllDays().filter(function(x){
+    if(x.date < from || x.date > to) return false;
+    const st = String(x.tour.Status||'scheduled').toLowerCase();
+    if(st === 'paid' && !fltPaid) return false;
+    if(_tlAgency && String(x.tour.Agency||'').trim() !== _tlAgency) return false;
+    return true;
+  });
+  const rows = {}, agencies = {}, owners = {};
+  _tlSlotCache = {};
+  let sid = 0;
+  const tot = {ta:0, sub:0, drv:0, mg:0, n:0, est:0};
+  const newRow = function(k, t){ return rows[k] || (rows[k] = {key: k, tour: t || null, cells: {}, ta:0, sub:0, drv:0, mg:0, owner: ''}); };
+  items.forEach(function(x){
+    const t = x.tour;
+    agencies[String(t.Agency||'').trim()] = 1;
+    const slots = (x.day && x.day.slots) || {};
+    ['morning','fullday','evening'].forEach(function(sk){
+      const sl = slots[sk];
+      if(!sl || (typeof _schIsSlotEmpty === 'function' && _schIsSlotEmpty(sl))) return;
+      const isSub = sl.mode === 'sub';
+      if(isSub && !fltSub) return;
+      if(!isSub && !fltDc) return;
+      const owner = _tlSlotOwner(sl);
+      owners[owner || 'DONG CHOI'] = 1;
+      if(_tlOwner && (owner || 'DONG CHOI') !== _tlOwner) return;
+      const row = newRow(_tlRowKey(t, sl), t);
+      if(!row.owner) row.owner = owner || 'DONG CHOI';
+      const id = 'tl' + (++sid);
+      const amt = _tlMode === 'sch' ? null : _tlSlotAmounts(t, x.day, sl, sk);
+      _tlSlotCache[id] = {tour: t, day: x.day, slot: sl, slotKey: sk, owner: owner};
+      (row.cells[x.date] = row.cells[x.date] || []).push({id: id, sk: sk, slot: sl, owner: owner, amt: amt, tour: t});
+      if(amt){
+        row.ta += amt.ta; row.sub += amt.sub; row.drv += amt.drv; row.mg += amt.margin;
+        tot.ta += amt.ta; tot.sub += amt.sub; tot.drv += amt.drv; tot.mg += amt.margin; tot.n++;
+        if(!amt.actual) tot.est++;
+      }
+    });
+  });
+  // 차량·기사 보기: 운행이 없는 자사 차량/기사도 줄로 표시 (노는 날 확인)
+  const showIdle = !_tlAgency && (!_tlOwner || _tlOwner === 'DONG CHOI');
+  if(G === 'vehicle' && showIdle){
+    (DB.V||[]).forEach(function(v){
+      if(String(v.Active||'Y').toUpperCase() === 'N' || !_tlIsDCOwner(v.Owner)) return;
+      const cap = parseInt(String(v.Capacity||'').replace(/[^0-9]/g,''),10) || 0;
+      if(cap && cap < 12) return;   // 12인승 미만(승용차)은 제외
+      const k = String(v.Rego||'').trim().toUpperCase(); if(!k) return;
+      const r = newRow(k, null); if(!r.owner) r.owner = 'DONG CHOI';
+    });
+  }
+  if(G === 'driver' && showIdle){
+    (DB.D||[]).forEach(function(d){
+      if(String(d.Active||'Y').toUpperCase() === 'N' || !_tlIsDCOwner(d.Owner)) return;
+      const k = String(d.Name_KR||d.Name_EN||'').trim(); if(!k) return;
+      const r = newRow(k, null); if(!r.owner) r.owner = 'DONG CHOI';
+    });
+  }
+  const rowList = Object.values(rows).sort(function(a,b){
+    if(G === 'tour'){
+      const sa = _schToISO(a.tour.StartDate)||'', sb = _schToISO(b.tour.StartDate)||'';
+      return sa.localeCompare(sb) || String(a.tour.TourCode||'').localeCompare(String(b.tour.TourCode||''));
+    }
+    const ua = /미배정/.test(a.key) ? 2 : (a.owner === 'DONG CHOI' ? 0 : 1), ub = /미배정/.test(b.key) ? 2 : (b.owner === 'DONG CHOI' ? 0 : 1);
+    return (ua - ub) || a.key.localeCompare(b.key);
+  });
+
+  const $m = function(v){ const n = Math.round(Number(v)||0); return (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-AU'); };
+  const pill = function(on, onclick, lbl, title){ return '<button type="button" onclick="' + onclick + '"' + (title ? ' title="' + title + '"' : '') + ' style="font-size:11px;padding:4px 10px;border-radius:6px;border:1px solid var(--bd);cursor:pointer;font-weight:700;' + (on ? 'background:var(--ac);color:#fff;border-color:var(--ac);' : 'background:var(--sf);color:var(--t2);') + '">' + lbl + '</button>'; };
+  const modeBtn = function(m, lbl){ return pill(_tlMode === m, 'setTimelineMode(\'' + m + '\')', lbl); };
+  const dayBtn = function(n){ return pill(_tlDays === n, 'setTimelineDays(' + n + ')', n + '일'); };
+  const grpBtn = function(g, lbl){ return pill(G === g, 'setTimelineGroup(\'' + g + '\')', lbl, '줄 기준'); };
+  const selSt = 'font-size:11px;padding:4px 6px;border:1px solid var(--bd);border-radius:6px;background:var(--sf);color:var(--t1);max-width:170px;';
+  const agOpts = '<option value="">전체 여행사</option>' + Object.keys(agencies).filter(Boolean).sort().map(function(a){ return '<option value="' + escH(a) + '"' + (a === _tlAgency ? ' selected' : '') + '>' + escH(a) + '</option>'; }).join('');
+  const owList = Object.keys(owners).sort(function(a,b){ return (a === 'DONG CHOI' ? -1 : b === 'DONG CHOI' ? 1 : a.localeCompare(b)); });
+  if(owList.indexOf('DONG CHOI') < 0) owList.unshift('DONG CHOI');
+  if(_tlOwner && owList.indexOf(_tlOwner) < 0) owList.push(_tlOwner);
+  const owOpts = '<option value="">전체 차량</option>' + owList.map(function(o){ return '<option value="' + escH(o) + '"' + (o === _tlOwner ? ' selected' : '') + '>' + escH(o === 'DONG CHOI' ? 'DONG CHOI (자사)' : o) + '</option>'; }).join('');
+  const legend = owList.map(function(o){ return '<span style="display:inline-flex;align-items:center;gap:4px;margin-right:10px;white-space:nowrap;"><span style="width:10px;height:10px;border-radius:3px;background:' + _tlOwnerColor(o === 'DONG CHOI' ? '' : o) + ';"></span>' + escH(o === 'DONG CHOI' ? 'DONG CHOI PTY LTD' : o) + '</span>'; }).join('');
+
+  let html = '<div style="padding:0 14px 8px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;">'
+    + grpBtn('tour','🧳 투어별') + grpBtn('vehicle','🚌 차량별') + grpBtn('driver','👤 기사별')
+    + '<span style="width:8px;"></span>' + dayBtn(30) + dayBtn(60)
+    + '<span style="width:8px;"></span>' + modeBtn('sch','일정') + modeBtn('ta','청구') + modeBtn('sub','서브') + modeBtn('dr','기사') + modeBtn('mg','마진')
+    + '<select style="' + selSt + 'margin-left:auto;" onchange="setTimelineFilter(\'agency\',this.value)">' + agOpts + '</select>'
+    + '<select style="' + selSt + '" onchange="setTimelineFilter(\'owner\',this.value)">' + owOpts + '</select></div>'
+    + '<div style="padding:0 14px 6px;font-size:10px;color:var(--t2);display:flex;flex-wrap:wrap;align-items:center;">🎨 ' + legend
+    + (G !== 'tour' ? '<span style="margin-left:6px;color:var(--t3);">· <b style="color:#dc2626;">⚠ 빨간 테두리</b> = 같은 시간대 중복 배정' + (G === 'driver' ? ' · 회색 빗금 = 휴무 · 🔥 = 6일 이상 연속 근무' : ' · 📌 = 등록·HVIS·보험·CTP 만기') + (G === 'driver' ? ' · 📌 = 면허·Authority·WWC 만기' : '') + '</span>' : '') + '</div>';
+  if(_tlMode !== 'sch'){
+    html += '<div style="margin:0 14px 8px;padding:7px 10px;border-radius:8px;background:var(--sf2);font-size:11px;display:flex;flex-wrap:wrap;gap:14px;font-family:var(--fn);">'
+      + '<span>청구 <b style="color:var(--ac);">' + $m(tot.ta) + '</b></span>'
+      + '<span>서브 <b style="color:#7c3aed;">' + $m(tot.sub) + '</b></span>'
+      + '<span>기사 <b style="color:#b45309;">' + $m(tot.drv) + '</b></span>'
+      + '<span>마진 <b style="color:' + (tot.mg >= 0 ? 'var(--gn)' : 'var(--rd)') + ';">' + $m(tot.mg) + '</b>' + (tot.ta > 0 ? ' <span style="color:var(--t3);">(' + Math.round(tot.mg / tot.ta * 100) + '%)</span>' : '') + '</span>'
+      + '<span style="color:var(--t3);">운행 ' + tot.n + '건 · 예상 ' + tot.est + '건 (리포트 전)</span>'
+      + '<span style="color:var(--t3);">칸을 누르면 금액 수정</span></div>';
+  }
+  if(!rowList.length){
+    wrap.innerHTML = html + '<div style="padding:40px;text-align:center;color:var(--t3);font-size:12px;">이 기간에 표시할 일정이 없습니다.</div>';
+    return;
+  }
+  const leaveBy = (typeof _schLeaveByDate !== 'undefined' && _schLeaveByDate) ? _schLeaveByDate : {};
+  const CW = _tlMode === 'sch' ? 78 : 86, HW = 210;
+  html += '<div style="overflow-x:auto;-webkit-overflow-scrolling:touch;padding:0 0 10px;"><table style="border-collapse:separate;border-spacing:0;table-layout:fixed;width:' + (HW + CW * days.length) + 'px;font-size:10px;">'
+    + '<thead><tr><th style="position:sticky;left:0;z-index:3;background:var(--sf);width:' + HW + 'px;border-bottom:2px solid var(--bd);padding:4px 6px;text-align:left;font-size:10px;color:var(--t3);">' + (G === 'vehicle' ? '차량' : G === 'driver' ? '기사' : '투어') + '</th>'
+    + days.map(function(d){
+        const dw = new Date(d + 'T00:00:00').getDay();
+        const col = d === today ? '#dc2626' : dw === 0 ? '#dc2626' : dw === 6 ? '#2563eb' : 'var(--t2)';
+        return '<th style="width:' + CW + 'px;border-bottom:2px solid var(--bd);padding:4px 2px;text-align:center;font-size:11px;font-weight:700;color:' + col + ';' + (d === today ? 'background:rgba(220,38,38,.08);' : (dw === 0 || dw === 6) ? 'background:var(--sf2);' : '') + '">' + (d === today ? '▼<br>' : '') + fmt(d) + '</th>';
+      }).join('') + '</tr></thead><tbody>';
+  rowList.forEach(function(row){
+    const t = row.tour;
+    const unassigned = /미배정/.test(row.key);
+    const markers = (G === 'tour' || unassigned) ? {} : _tlRowMarkers(row.key);
+    // 날짜별 중복 배정(시간 겹침) · 휴무 · 연속 근무
+    const conflict = {}, leave = {}, streakAt = {};
+    let workDays = 0, leaveDays = 0, maxStreak = 0, streak = 0, conflictCnt = 0;
+    days.forEach(function(d){
+      const cell = row.cells[d] || [];
+      if(cell.length) workDays++;
+      if(G === 'driver' && !unassigned && leaveBy[d] && leaveBy[d].has && leaveBy[d].has(row.key)){ leave[d] = true; leaveDays++; }
+      if(G !== 'tour' && !unassigned && cell.length > 1){
+        const rg = cell.map(function(c){ return _schSlotTimeRange(c.slot, c.sk); });
+        outer: for(let i = 0; i < rg.length; i++) for(let j = i + 1; j < rg.length; j++){
+          if(rg[i].startMin < rg[j].endMin && rg[j].startMin < rg[i].endMin){ conflict[d] = true; break outer; }
+        }
+      }
+      if(leave[d] && cell.length) conflict[d] = true;
+      if(conflict[d]) conflictCnt++;
+      streak = cell.length ? streak + 1 : 0;
+      if(streak > maxStreak) maxStreak = streak;
+      if(G === 'driver' && streak >= 6) streakAt[d] = streak;
+    });
+    const money = _tlMode === 'sch' ? '' : '<div style="margin-top:2px;font-family:var(--fn);color:var(--t2);">' + (G === 'driver' && _tlMode === 'dr' ? '기사비 <b style="color:#b45309;">' + $m(row.drv) + '</b>' : '청구 ' + $m(row.ta) + ' · 마진 <b style="color:' + (row.mg >= 0 ? 'var(--gn)' : 'var(--rd)') + ';">' + $m(row.mg) + '</b>') + '</div>';
+    let head;
+    if(G === 'tour'){
+      const st = String(t.Status||'scheduled').toLowerCase();
+      const badge = st === 'paid' ? '<span style="color:#16a34a;font-weight:800;" title="입금 완료">PAID</span>'
+        : (st === 'invoiced' || t.InvoiceID) ? '<span style="color:#d97706;font-weight:800;" title="인보이스 발행됨 ' + escH(t.InvoiceID||'') + '">INV</span>'
+        : st === 'completed' ? '<span style="color:var(--t3);font-weight:700;">완료</span>'
+        : st === 'in_progress' ? '<span style="color:#059669;font-weight:700;">진행</span>' : '';
+      head = '<div style="display:flex;gap:4px;align-items:baseline;"><a href="javascript:void(0)" onclick="openScheduleModal(\'' + escH(t.TourID) + '\')" style="font-weight:800;font-size:11px;color:var(--t1);text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:150px;" title="' + escH(t.TourCode||t.TourID) + '">' + escH(t.TourCode||t.TourID) + '</a>'
+        + '<span style="color:#dc2626;font-weight:700;white-space:nowrap;">' + escH(String(t.Seats||'')) + (t.Pax ? '/' + escH(String(t.Pax)) : '') + '</span><span style="margin-left:auto;">' + badge + '</span></div>'
+        + '<div style="color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escH(t.Agency||'') + (t.Guide ? ', ' + escH(t.Guide) : '') + (t.Hotel ? ' (' + escH(_schShortHotel(t.Hotel)) + ')' : '') + '</div>';
+    } else {
+      let sub1 = '';
+      if(G === 'vehicle'){
+        const v = (DB.V||[]).find(function(x){ return _normRego(x.Rego) === _normRego(row.key); });
+        sub1 = (row.owner && row.owner !== 'DONG CHOI' ? escH(row.owner) + ' · ' : '') + (v ? escH(String(v.Make||'').trim() + ' ' + String(v.Capacity||'') + '인승') : '');
+      } else {
+        sub1 = row.owner && row.owner !== 'DONG CHOI' ? escH(row.owner) : '자사 기사';
+      }
+      const util = Math.round(workDays / days.length * 100);
+      const mk = Object.keys(markers).filter(function(d){ return d >= from && d <= to; }).length;
+      head = '<div style="display:flex;gap:4px;align-items:baseline;"><span style="font-weight:800;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:120px;color:' + (unassigned ? '#dc2626' : 'var(--t1)') + ';">' + escH(row.key) + '</span>'
+        + '<span style="margin-left:auto;font-size:9px;color:var(--t3);white-space:nowrap;" title="기간 중 운행한 날">' + workDays + '일 · ' + util + '%</span></div>'
+        + '<div style="color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + sub1 + '</div>'
+        + '<div style="font-size:9px;display:flex;gap:6px;flex-wrap:wrap;">'
+        + (conflictCnt ? '<span style="color:#dc2626;font-weight:800;">⚠ 중복 ' + conflictCnt + '일</span>' : '')
+        + (G === 'driver' && leaveDays ? '<span style="color:var(--t3);">휴무 ' + leaveDays + '일</span>' : '')
+        + (G === 'driver' && maxStreak >= 6 ? '<span style="color:#ea580c;font-weight:800;">🔥 최대 ' + maxStreak + '일 연속</span>' : '')
+        + (mk ? '<span style="color:#0369a1;font-weight:700;">📌 만기 ' + mk + '건</span>' : '') + '</div>';
+    }
+    html += '<tr><td style="position:sticky;left:0;z-index:2;background:var(--sf);border-bottom:1px solid var(--b1);border-right:1px solid var(--bd);padding:5px 6px;vertical-align:top;">' + head + money + '</td>';
+    days.forEach(function(d){
+      const cell = row.cells[d] || [];
+      const dw = new Date(d + 'T00:00:00').getDay();
+      let bg = d === today ? 'background:rgba(220,38,38,.06);' : (dw === 0 || dw === 6) ? 'background:var(--sf2);' : '';
+      if(leave[d]) bg = 'background:repeating-linear-gradient(45deg,var(--sf2),var(--sf2) 4px,transparent 4px,transparent 8px);';
+      html += '<td style="border-bottom:1px solid var(--b1);border-right:1px solid var(--b1);padding:2px;vertical-align:top;' + bg + (conflict[d] ? 'box-shadow:inset 0 0 0 2px #dc2626;' : '') + '">';
+      if(conflict[d]) html += '<div style="font-size:9px;font-weight:800;color:#dc2626;text-align:center;">⚠ 중복</div>';
+      if(leave[d]) html += '<div style="font-size:9px;font-weight:700;color:var(--t3);text-align:center;">휴무</div>';
+      if(streakAt[d]) html += '<div style="font-size:9px;font-weight:800;color:#ea580c;text-align:center;" title="연속 근무">🔥' + streakAt[d] + '일째</div>';
+      (markers[d] || []).forEach(function(m){ html += '<div style="font-size:9px;font-weight:700;color:#0369a1;background:#e0f2fe;border-radius:3px;text-align:center;margin-bottom:1px;">📌 ' + escH(m) + '</div>'; });
+      cell.forEach(function(c){
+        const s = c.slot, a = c.amt;
+        const col = _tlOwnerColor(c.owner);
+        const isSub = s.mode === 'sub';
+        const drv = isSub ? (s.subDriver||'') : (s.driver||'');
+        const rg = isSub ? (s.subVehicleNote||'') : (s.rego||'');
+        const slTag = c.sk === 'morning' ? 'AM ' : c.sk === 'evening' ? 'PM ' : '';
+        const l2 = G === 'driver' ? (rg || '차량?') : (drv || '-');
+        const l3txt = G === 'tour' ? rg : _tlShortTC(c.tour.TourCode || c.tour.TourID);
+        let line3 = '<div style="font-size:9px;text-align:right;opacity:.9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escH(l3txt) + '</div>';
+        if(a){
+          let v = 0, ov = false, show = true;
+          if(_tlMode === 'ta'){ v = a.ta; ov = a.taOv; show = !a.direct; }
+          else if(_tlMode === 'sub'){ v = a.sub; ov = a.subOv; show = a.isSub; }
+          else if(_tlMode === 'dr'){ v = a.drv; ov = a.drOv; show = !a.isSub; }
+          else { v = a.margin; ov = a.taOv || a.subOv || a.drOv; }
+          const txt = a.direct && _tlMode !== 'sub' && _tlMode !== 'dr' ? '직접청구' : show ? $m(v) : '—';
+          const warn = (_tlMode === 'ta' && a.taMissing) ? ' ⚠️' : '';
+          line3 = '<div style="margin-top:1px;background:rgba(255,255,255,.92);color:' + (_tlMode === 'mg' ? (v >= 0 ? '#15803d' : '#b91c1c') : '#111827') + ';border-radius:4px;padding:1px 3px;font-weight:800;font-size:10px;text-align:center;font-family:var(--fn);" title="' + (a.actual ? '리포트 기준 실제 금액' : '가격표 기준 예상 금액') + (ov ? ' · 수정된 금액' : '') + '">'
+            + (ov ? '✎ ' : '') + txt + warn + (a.actual ? '' : '<span style="font-weight:500;color:#6b7280;">~</span>') + '</div>';
+        }
+        const tid = c.tour.TourID;
+        const click = _tlMode === 'sch'
+          ? '_schSlotPreview(\'' + escH(tid) + '\',\'' + escH(d) + '\',\'' + escH(c.sk) + '\')'
+          : 'openTimelineAmountEdit(\'' + c.id + '\')';
+        html += '<div onclick="event.stopPropagation();' + click + '" ondblclick="event.stopPropagation();openScheduleModal(\'' + escH(tid) + '\')" title="' + escH((c.tour.TourCode ? c.tour.TourCode + ' · ' : '') + slTag + (s.course||'') + (s.startTime ? ' · ' + s.startTime : '') + (s.startPlace ? ' ' + s.startPlace : '') + (drv ? ' · ' + drv : '') + (rg ? ' · ' + rg : '')) + '" style="cursor:pointer;background:' + col + ';color:#fff;border-radius:5px;padding:2px 4px;margin-bottom:2px;line-height:1.25;' + (isSub ? 'border:1px dashed rgba(255,255,255,.8);' : '') + '">'
+          + '<div style="font-weight:800;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escH(slTag + _tlCourseAbbr(s.course)) + '</div>'
+          + '<div style="font-size:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;">' + escH(l2) + '</div>'
+          + line3 + '</div>';
+      });
+      html += '</td>';
+    });
+    html += '</tr>';
+  });
+  html += '</tbody></table></div>'
+    + '<div style="padding:4px 14px 0;font-size:9px;color:var(--t3);line-height:1.5;">※ 칸 색 = 차량 소유 회사 (점선 = 서브 배정) · 금액: 리포트가 있으면 실제 계산, 없으면 가격표 기준 예상(~) · ✎ = 수정된 금액 · 마진 = 청구 − 서브 지급 − 기사 비용 · 한 번 누르면 미리보기/금액 수정, 두 번 누르면 일정 편집'
+    + (G !== 'tour' ? ' · 차량·기사 보기의 "n일 · %" = 기간 중 운행한 날과 비율 (운행 없는 자사 차량·기사도 표시)' : '') + '</div>';
+  wrap.innerHTML = html;
+}
+
+// ── 금액 수정 모달 ──
+function openTimelineAmountEdit(id){
+  const c = _tlSlotCache[id];
+  if(!c) return;
+  const a = _tlSlotAmounts(c.tour, c.day, c.slot, c.slotKey);
+  window._tlEdit = {id: id, amt: a, c: c};
+  const $m = function(v){ return '$' + (Math.round((Number(v)||0)*100)/100).toLocaleString('en-AU'); };
+  const t = c.tour;
+  const noKey = !a.runKey;
+  const agKey = _pxFindKey(DB.PC||{}, t.Agency||'');
+  const pcEntry = agKey ? DB.PC[agKey][_pxFindKey(DB.PC[agKey], a.course)] : null;
+  const taBucket = _pxSeatBucket(pcEntry, a.seatNum);
+  const psCo = a.isSub ? _pxFindKey(DB.PS||{}, a.subCo) : null;
+  const psEntry = psCo ? DB.PS[psCo][_pxFindKey(DB.PS[psCo], a.course)] : null;
+  const subBucket = _pxSeatBucket(psEntry, a.seatNum);
+  const sec = function(type, title, color, cur, base, tableLbl, isOv){
+    return '<div style="border:1px solid var(--bd);border-radius:10px;padding:10px;margin-bottom:10px;">'
+      + '<div style="display:flex;align-items:baseline;gap:8px;"><b style="color:' + color + ';font-size:13px;">' + title + '</b>'
+      + '<span style="font-family:var(--fn);font-size:13px;font-weight:800;">' + $m(cur) + '</span>'
+      + (isOv ? '<span style="font-size:10px;color:#d97706;font-weight:700;">✎ 이 운행만 수정됨</span>' : '')
+      + '<span style="margin-left:auto;font-size:10px;color:var(--t3);">기본요금 ' + $m(base) + '</span></div>'
+      + '<div style="font-size:10px;color:var(--t3);margin:2px 0 6px;">가격표: ' + escH(tableLbl) + '</div>'
+      + '<div style="display:flex;flex-wrap:wrap;gap:10px;font-size:11px;margin-bottom:6px;">'
+      + '<label style="cursor:pointer;"><input type="radio" name="tlx-' + type + '-scope" value="once" checked onchange="_tlScopeChange(\'' + type + '\')"' + (noKey ? ' disabled' : '') + '> 이번 운행만 (일회성)</label>'
+      + '<label style="cursor:pointer;"><input type="radio" name="tlx-' + type + '-scope" value="table" onchange="_tlScopeChange(\'' + type + '\')"' + (noKey ? ' checked' : '') + '> 가격표 영구 수정</label></div>'
+      + '<div style="display:flex;gap:6px;align-items:center;"><span id="tlx-' + type + '-lbl" style="font-size:11px;color:var(--t2);white-space:nowrap;">' + (noKey ? '기본요금' : '이 운행 금액') + '</span>'
+      + '<input id="tlx-' + type + '-val" type="number" step="0.01" inputmode="decimal" value="' + (noKey ? (Math.round(base*100)/100) : (Math.round(cur*100)/100)) + '" style="flex:1;padding:7px 8px;border:1px solid var(--bd);border-radius:6px;font-size:13px;font-family:var(--fn);background:var(--sf);color:var(--t1);">'
+      + '<button type="button" class="btn bac sm" onclick="saveTimelineAmount(\'' + type + '\', this)" style="font-size:11px;padding:7px 12px;">저장</button>'
+      + (isOv ? '<button type="button" class="btn bgh sm" onclick="resetTimelineAmount(\'' + type + '\', this)" style="font-size:11px;padding:7px 10px;">원래대로</button>' : '')
+      + '</div><div id="tlx-' + type + '-note" style="font-size:10px;color:var(--t3);margin-top:5px;line-height:1.45;">' + _tlScopeNote(type, 'once', a) + '</div></div>';
+  };
+  let body = '';
+  if(a.direct){
+    body += '<div style="font-size:11px;color:var(--t3);margin-bottom:10px;">이 일정은 ' + escH(t.BillingEntity||'') + '가 직접 청구 — 우리 청구·서브 지급 금액이 없습니다.</div>';
+  } else {
+    body += sec('ta', '청구 (여행사)', 'var(--ac)', a.ta, a.taBase, (agKey || (t.Agency||'?')) + ' · ' + a.course + ' · ' + taBucket + '인승', a.taOv);
+  }
+  if(a.isSub && !a.direct) body += sec('sub', '서브 지급', '#7c3aed', a.sub, a.subBase, (psCo || a.subCo || '?') + ' · ' + a.course + ' · ' + subBucket + '인승', a.subOv);
+  if(!a.isSub) body += sec('dr', '기사 비용', '#b45309', a.drv, a.drvBase, 'M_PriceDriver · ' + a.course + ' · ' + (a.paySeat ? a.paySeat + '인승(실제 차량)' : '인승 모름 — 차량 배정 필요'), a.drOv);
+  const slTag = c.slotKey === 'morning' ? 'AM' : c.slotKey === 'evening' ? 'PM' : '풀데이';
+  let m = document.getElementById('tl-amt-modal');
+  if(!m){ m = document.createElement('div'); m.id = 'tl-amt-modal'; document.body.appendChild(m); }
+  m.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:calc(12px + var(--st,0px)) 12px calc(12px + var(--sb,0px));';
+  m.onclick = function(e){ if(e.target === m) closeTimelineAmountEdit(); };
+  m.innerHTML = '<div style="background:var(--sf);color:var(--t1);border-radius:14px;max-width:460px;width:100%;max-height:100%;overflow:auto;padding:14px;box-shadow:0 10px 40px rgba(0,0,0,.3);">'
+    + '<div style="display:flex;align-items:flex-start;gap:8px;margin-bottom:8px;"><div><div style="font-weight:800;font-size:14px;">💲 운행 금액 수정</div>'
+    + '<div style="font-size:11px;color:var(--t2);margin-top:2px;">' + escH(a.tc || t.TourID) + ' · ' + escH(a.date) + ' ' + slTag + ' · ' + escH(a.course) + '</div>'
+    + '<div style="font-size:10px;color:var(--t3);margin-top:2px;">' + escH(t.Agency||'') + ' · ' + escH(String(t.Seats||'')) + ' · ' + escH(a.isSub ? ('서브 ' + (a.subCo||'')) : ('자사 ' + (a.rego||'차량 미정'))) + ' · ' + (a.actual ? '✅ 리포트 기준 실제 금액' : '📋 리포트 전 — 가격표 예상') + '</div></div>'
+    + '<button type="button" onclick="closeTimelineAmountEdit()" style="margin-left:auto;background:none;border:none;font-size:18px;cursor:pointer;color:var(--t3);">✕</button></div>'
+    + (noKey ? '<div style="font-size:11px;color:#b45309;background:#fef3c7;border-radius:8px;padding:6px 8px;margin-bottom:8px;">투어코드나 코스가 없어 \'이번 운행만\' 수정은 할 수 없습니다 — 가격표 수정만 가능합니다.</div>' : '')
+    + body
+    + '<div style="font-size:10px;color:var(--t3);line-height:1.5;">마진 = 청구 − 서브 − 기사 · 현재 마진 <b style="color:' + (a.margin >= 0 ? 'var(--gn)' : 'var(--rd)') + ';">' + $m(a.margin) + '</b></div></div>';
+}
+function closeTimelineAmountEdit(){ const m = document.getElementById('tl-amt-modal'); if(m) m.remove(); }
+function _tlScopeNote(type, scope, a){
+  if(scope === 'once'){
+    return type === 'ta' ? '이 운행의 청구 합계(서차지 포함)를 이 금액으로 고정합니다. 인보이스·대시보드 마진에 반영됩니다. (이미 발행된 인보이스는 그대로)'
+      : type === 'sub' ? '이 운행의 서브 지급 합계를 이 금액으로 고정합니다. 마진·서브 정산 화면에 반영됩니다. 서브 잔액(SUB_Txn)에 이미 등록된 금액은 서브 잔액 화면에서 맞춰주세요.'
+      : '이 운행의 기사 비용 합계를 이 금액으로 고정합니다. 급여·마진에 반영됩니다. (이미 지급 처리한 주급은 그대로)';
+  }
+  return type === 'ta' ? '여행사 가격표의 이 코스·인승 기본요금을 바꿉니다. 인보이스 미발행 운행과 앞으로의 일정 모두에 적용됩니다. (서차지는 그대로 더해짐)'
+    : type === 'sub' ? '서브 가격표의 이 코스·인승 기본요금을 바꿉니다. 이 서브의 같은 코스 운행 모두에 적용됩니다.'
+    : '드라이버 가격표의 이 코스·인승 기본요금을 바꿉니다. 앞으로 작성되는 리포트부터 적용됩니다. (이미 제출된 리포트 금액은 그대로 — 이 운행도 바꾸려면 \'이번 운행만\'을 쓰세요)';
+}
+function _tlScopeChange(type){
+  const e = window._tlEdit; if(!e) return;
+  const scope = (document.querySelector('input[name="tlx-' + type + '-scope"]:checked') || {}).value || 'once';
+  const a = e.amt;
+  const cur = type === 'ta' ? a.ta : type === 'sub' ? a.sub : a.drv;
+  const base = type === 'ta' ? a.taBase : type === 'sub' ? a.subBase : a.drvBase;
+  const inp = document.getElementById('tlx-' + type + '-val');
+  const lbl = document.getElementById('tlx-' + type + '-lbl');
+  const note = document.getElementById('tlx-' + type + '-note');
+  if(inp) inp.value = Math.round((scope === 'table' ? base : cur) * 100) / 100;
+  if(lbl) lbl.textContent = scope === 'table' ? '기본요금' : '이 운행 금액';
+  if(note) note.textContent = _tlScopeNote(type, scope, a);
+}
+function _tlAfterChange(){
+  _pxInvalidate();
+  try { renderScheduleCalendar(); } catch(e){}
+  const e = window._tlEdit;
+  if(e && _tlSlotCache[e.id]) { try { openTimelineAmountEdit(e.id); } catch(x){} }
+}
+async function saveTimelineAmount(type, btn){
+  const e = window._tlEdit; if(!e) return;
+  const g = _lockBtn(btn, '⏳');
+  if(!g) return;
+  try {
+    const scope = (document.querySelector('input[name="tlx-' + type + '-scope"]:checked') || {}).value || 'once';
+    const raw = String((document.getElementById('tlx-' + type + '-val') || {}).value || '').trim();
+    const val = Math.round(parseFloat(raw) * 100) / 100;
+    if(raw === '' || isNaN(val) || val < 0){ _unlockBtn(g); toast('금액을 확인하세요','er'); return; }
+    const a = e.amt, t = e.c.tour;
+    if(scope === 'once'){
+      if(!a.runKey){ _unlockBtn(g); toast('투어코드·코스가 없어 일회성 수정은 할 수 없습니다','er'); return; }
+      await _pxSaveOneOff(type, a.runKey, val);
+      toast('이번 운행 금액 수정 완료 ✎','ok');
+    } else {
+      if(!a.course){ _unlockBtn(g); toast('코스가 없어 가격표를 찾을 수 없습니다','er'); return; }
+      if(type === 'ta'){
+        const agName = String(t.Agency||'').trim();
+        if(!agName){ _unlockBtn(g); toast('여행사가 없습니다','er'); return; }
+        const ag = _pxFindKey(DB.PC, agName) || agName;
+        if(!DB.PC[ag]) DB.PC[ag] = {};
+        const ck = _pxFindKey(DB.PC[ag], a.course) || a.course;
+        if(!DB.PC[ag][ck]){ DB.PC[ag][ck] = {max_hours:''}; PC_SEAT_BUCKETS.forEach(function(k){ DB.PC[ag][ck][k] = {rate:0, ot:0}; }); }
+        const bk = _pxSeatBucket(DB.PC[ag][ck], a.seatNum);
+        DB.PC[ag][ck][bk] = Object.assign({ot:0}, DB.PC[ag][ck][bk] || {}, {rate: val});
+        const rows = [];
+        Object.entries(DB.PC).forEach(function(en){ Object.entries(en[1]).forEach(function(cv){
+          const v = cv[1], o = {Agency: en[0], Course: cv[0], max_hours: v.max_hours};
+          PC_SEAT_BUCKETS.forEach(function(k){ o['seats_'+k+'_rate'] = v[k] ? v[k].rate : ''; o['seats_'+k+'_ot'] = v[k] ? v[k].ot : ''; });
+          rows.push(o); }); });
+        const res = await fetch(APPS_SCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain'}, redirect:'follow', body: JSON.stringify({action:'replace_master', sheet:'M_PriceClient', rows: rows})});
+        const j = await res.json().catch(function(){ return {ok:false}; });
+        if(!j || j.ok === false) throw new Error((j && j.error) || '여행사 가격표 저장 실패');
+        toast(ag + ' · ' + ck + ' · ' + bk + '인승 → $' + val + ' 저장','ok');
+      } else if(type === 'sub'){
+        const coName = String(a.subCo||'').trim();
+        if(!coName){ _unlockBtn(g); toast('서브 회사를 알 수 없습니다','er'); return; }
+        const co = _pxFindKey(DB.PS, coName) || coName;
+        if(!DB.PS[co]) DB.PS[co] = {};
+        const ck = _pxFindKey(DB.PS[co], a.course) || a.course;
+        if(!DB.PS[co][ck]){ DB.PS[co][ck] = {max_hours:''}; PC_SEAT_BUCKETS.forEach(function(k){ DB.PS[co][ck][k] = {rate:0, ot:0}; }); }
+        const bk = _pxSeatBucket(DB.PS[co][ck], a.seatNum);
+        DB.PS[co][ck][bk] = Object.assign({ot:0}, DB.PS[co][ck][bk] || {}, {rate: val});
+        const rows = [];
+        Object.entries(DB.PS).forEach(function(en){ Object.entries(en[1]).forEach(function(cv){
+          const v = cv[1], o = {SubCo: en[0], Course: cv[0], max_hours: v.max_hours};
+          PC_SEAT_BUCKETS.forEach(function(k){ o['seats_'+k+'_rate'] = v[k] ? v[k].rate : ''; o['seats_'+k+'_ot'] = v[k] ? v[k].ot : ''; });
+          rows.push(o); }); });
+        const res = await fetch(APPS_SCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain'}, redirect:'follow', body: JSON.stringify({action:'replace_price_sub', rows: rows})});
+        const j = await res.json().catch(function(){ return {ok:false}; });
+        if(!j || j.ok === false) throw new Error((j && j.error) || '서브 가격표 저장 실패');
+        toast(co + ' · ' + ck + ' · ' + bk + '인승 → $' + val + ' 저장','ok');
+      } else {
+        if(!a.paySeat){ _unlockBtn(g); toast('차량이 배정되지 않아 기사 요금 인승을 알 수 없습니다','er'); return; }
+        const ck = _pxFindKey(DB.PD, a.course) || a.course;
+        if(!DB.PD[ck]){ DB.PD[ck] = {max_hours:''}; ['21','25','40','50'].forEach(function(k){ DB.PD[ck][k] = {base:0, ot:0}; }); }
+        DB.PD[ck][a.paySeat] = Object.assign({ot:0}, DB.PD[ck][a.paySeat] || {}, {base: val});
+        const rows = Object.entries(DB.PD).map(function(en){ const v = en[1]; const o = {Course: en[0], max_hours: v.max_hours};
+          ['21','25','40','50'].forEach(function(k){ o['seats_'+k+'_base'] = v[k] ? v[k].base : ''; o['seats_'+k+'_ot'] = v[k] ? v[k].ot : ''; }); return o; });
+        const res = await fetch(APPS_SCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain'}, redirect:'follow', body: JSON.stringify({action:'replace_master', sheet:'M_PriceDriver', rows: rows})});
+        const j = await res.json().catch(function(){ return {ok:false}; });
+        if(!j || j.ok === false) throw new Error((j && j.error) || '드라이버 가격표 저장 실패');
+        toast('드라이버 · ' + ck + ' · ' + a.paySeat + '인승 → $' + val + ' 저장','ok');
+      }
+      // 가격표를 바꿨으면 이 운행의 일회성 수정은 지움 (새 요금이 바로 보이도록)
+      if(a.runKey && _pxOvGet(type, a.runKey) !== null){ try { await _pxSaveOneOff(type, a.runKey, null); } catch(x){} }
+    }
+    _markDone(g, '✅');
+    _tlAfterChange();
+  } catch(err){
+    _unlockBtn(g);
+    console.error('[타임라인 금액 저장]', err);
+    toast('저장 실패: ' + (err && err.message || err),'er');
+  }
+}
+async function resetTimelineAmount(type, btn){
+  const e = window._tlEdit; if(!e || !e.amt.runKey) return;
+  const g = _lockBtn(btn, '⏳');
+  if(!g) return;
+  try {
+    await _pxSaveOneOff(type, e.amt.runKey, null);
+    _markDone(g, '✅');
+    toast('원래 금액으로 되돌렸습니다','ok');
+    _tlAfterChange();
+  } catch(err){
+    _unlockBtn(g);
+    toast('되돌리기 실패: ' + (err && err.message || err),'er');
+  }
+}
+
 function renderScheduleCalendar(){
   const wrap = document.getElementById('sch-cal-wrap');
   const periodEl = document.getElementById('sch-cal-period');
@@ -12313,6 +12930,16 @@ function renderScheduleCalendar(){
 
   console.log('[renderScheduleCalendar] mode=', _schCalMode);
 
+  // ★ 2026-12-20 타임라인 모드 (투어별 30/60일 + 금액/마진)
+  if(_schCalMode === 'timeline'){
+    try {
+      return _renderScheduleTimeline(wrap, periodEl);
+    } catch(e){
+      console.error('[타임라인 뷰 오류]', e);
+      wrap.innerHTML = `<div style="padding:40px;text-align:center;color:var(--rd);">타임라인 렌더링 오류: ${escH(e.message)}</div>`;
+      return;
+    }
+  }
   // ★ 일간 모드: 별도 렌더링 함수로 위임 (타임라인 형식)
   if(_schCalMode === 'day'){
     try {
@@ -13057,7 +13684,8 @@ function calcSubReport(r, opts) {
   const taAmount = calcAgencyTA(r);
 
   if(!isSub || isPrivate) {
-    const drCost = parseFloat(r.DR_Cost||r.SVC_Charge)||0;
+    const _drOv0 = _pxOvForReport('dr', r);   // ★ 2026-12-20 운행 금액 일회성 수정(기사)
+    const drCost = _drOv0 !== null ? _drOv0 : (parseFloat(r.DR_Cost||r.SVC_Charge)||0);
     return { isSub: isSub && !isPrivate, isPrivate, subOwner: (isSub && isPrivate) ? owner : '', rego, capKey, attraction, agency, driver,
       taAmount: isPrivate ? 0 : taAmount, subCost:{base:0,ot:0,hotel:0,dist:0,trailer:0,parking:0,night:0,total:0},
       drCost: isPrivate ? 0 : drCost, profit: isPrivate ? 0 : taAmount - drCost };
@@ -13250,7 +13878,8 @@ function calcSubReport(r, opts) {
   }
 
   // SUB 총액 — 트레일러 분리 적용 안 함 (backend가 별도 거래로 처리)
-  const subTotalAdjusted = subTotal;
+  const _subOv = _pxOvForReport('sub', r);   // ★ 2026-12-20 운행 금액 일회성 수정(서브 지급)
+  const subTotalAdjusted = _subOv !== null ? _subOv : subTotal;
   const trailerSubInCost = trailerSub;
 
   // ── 순이익 (Dong Choi) = TA - SUB 지급 ──
@@ -25978,12 +26607,16 @@ function taBreakdown(r) {
   const _etcOv  = _invOvEff(_etcKey);
   const etcTA   = _etcOv === '1' ? etcVal : 0;
 
-  const total = baseRate + ot + hotel + dist + earlyTA + parkingFee + trailerVal + nightTA + tipVal + mealVal + tollVal + etcTA;
+  let total = baseRate + ot + hotel + dist + earlyTA + parkingFee + trailerVal + nightTA + tipVal + mealVal + tollVal + etcTA;
+  // ★ 2026-12-20 운행 금액 일회성 수정(청구) — 합계를 수정값으로 고정, 서차지는 그대로·기본요금으로 차액 흡수
+  let _amtOv = false;
+  const _taOv = _pxOvForReport('ta', r);
+  if(_taOv !== null){ baseRate = Math.round((_taOv - (total - baseRate)) * 100) / 100; total = _taOv; _amtOv = true; }
   return { baseRate, ot, hotel, dist, earlyTA, parkingFee, autoParking, _pkKey,
     trailerVal, nightTA, tipVal, mealVal, tollVal, etcVal, etcTA, _etcKey, etcDesc, total, rateSource,
     _rowPrefix,
     _hotelAuto, _distAuto, _earlyAuto, _otAuto, _trailerAuto, _nightAuto, _tipAuto, _mealAuto, _tollAuto,
-    _otHrs, _rateMissing: rateSource !== 'price_table', _earlyNoRate, _seatBucket: _bucket, waterVal, _waterAuto };
+    _otHrs, _rateMissing: !_amtOv && rateSource !== 'price_table', _earlyNoRate, _seatBucket: _bucket, waterVal, _waterAuto, _amtOv };
 }
 async function initInvoice(forceReload) {
   if (forceReload) _invReports = null; // 명시적 새로고침 시에만 리포트 재로드
@@ -31659,6 +32292,8 @@ async function renderWage(){
 
 // ── DR 비용 계산 (공용) ──────────────────────────────
 function _calcDRFromReport(r){
+  const _drOv = _pxOvForReport('dr', r);   // ★ 2026-12-20 운행 금액 일회성 수정(기사)
+  if(_drOv !== null) return _drOv;
   const stored=parseFloat(r.DR_Cost);
   const own=parseFloat(r.Night_Owner)||0;
   const svc=parseFloat(r.SVC_Charge)||0;
