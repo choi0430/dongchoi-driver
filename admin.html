@@ -5167,6 +5167,110 @@ function renderTAMismatch(){
   } catch(e){ console.warn('[청구액 점검]', e); el.style.display='none'; }
 }
 
+// ═══════════════════════════════════════════════════════════════════════
+// ★ 2026-12-20 대시보드 경고 → 바로 입력 (단가 누락 · 서브 요금 없음 · 마스터에 없는 차량)
+//   kind 'PC' = 여행사 요금표(M_PriceClient) / 'PS' = 서브 요금표(M_PriceSub)
+// ═══════════════════════════════════════════════════════════════════════
+window._qpRows = window._qpRows || {};   // 경고 줄 id → 해당 리포트 _rowIndex 목록
+window._qpArgs = window._qpArgs || {};   // 경고 줄 id → {kind, name, course, seats, rego}
+function _qpRegRows(id, idx){ (window._qpRows[id] = window._qpRows[id] || []); if(idx && window._qpRows[id].indexOf(idx) < 0 && window._qpRows[id].length < 20) window._qpRows[id].push(idx); }
+function qpOpenReports(id){
+  const rows = (window._qpRows[id] || []).slice();
+  if(!rows.length){ toast('해당 리포트를 찾지 못했습니다','er'); return; }
+  if(rows.length === 1){ openDREdit(rows[0]); return; }
+  const list = rows.map(function(ri){
+    const r = (_drCache||[]).find(function(x){ return x._rowIndex === ri; }) || {};
+    return '<button type="button" onclick="document.getElementById(\'qp-modal\').remove();openDREdit(' + Number(ri) + ')" style="display:block;width:100%;text-align:left;padding:8px 10px;margin-bottom:6px;border:1px solid var(--bd);border-radius:8px;background:var(--sf);color:var(--t1);font-size:12px;cursor:pointer;">'
+      + escH(fmtDate(parseToISO(r.Date||'')) || r.Date || '') + ' · <b>' + escH(r.Driver||'') + '</b> · ' + escH(r.Rego||'') + ' · ' + escH(r.Agency||'') + (r.Attraction ? ' · ' + escH(r.Attraction) : ' · <span style="color:#dc2626;">코스 없음</span>') + '</button>';
+  }).join('');
+  _qpModal('<div style="font-weight:800;font-size:14px;margin-bottom:8px;">📄 해당 리포트 ' + rows.length + '건</div>' + list);
+}
+function _qpModal(inner){
+  let m = document.getElementById('qp-modal'); if(m) m.remove();
+  m = document.createElement('div'); m.id = 'qp-modal';
+  m.style.cssText = 'position:fixed;inset:0;z-index:9800;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:calc(12px + var(--st,0px)) 12px calc(12px + var(--sb,0px));';
+  m.onclick = function(e){ if(e.target === m) m.remove(); };
+  m.innerHTML = '<div style="background:var(--sf);color:var(--t1);border-radius:14px;max-width:440px;width:100%;max-height:100%;overflow:auto;padding:16px;box-shadow:0 10px 40px rgba(0,0,0,.3);">'
+    + '<div style="text-align:right;margin:-6px -6px 0 0;"><button type="button" onclick="document.getElementById(\'qp-modal\').remove()" style="background:none;border:none;font-size:18px;cursor:pointer;color:var(--t3);">✕</button></div>' + inner + '</div>';
+  document.body.appendChild(m);
+}
+function openQuickPrice(id){
+  const A = window._qpArgs[id]; if(!A) return;
+  const kind = A.kind, name = A.name, course = A.course, seats = A.seats;
+  window._qpCur = {kind: kind, name: name};
+  const isPC = kind === 'PC';
+  const T = isPC ? DB.PC : DB.PS;
+  const nk = _pxFindKey(T, name) || name;
+  const entryKey = course ? (_pxFindKey(T[nk] || {}, course) || course) : '';
+  const entry = entryKey && T[nk] ? T[nk][entryKey] : null;
+  const seatNum = parseInt(String(seats||'').replace(/[^0-9]/g,''),10) || 0;
+  const bucket = seatNum ? _pxSeatBucket(entry, seatNum) : '';
+  const cur = entry && bucket && entry[bucket] ? entry[bucket] : {};
+  const courses = {};
+  Object.keys(T[nk] || {}).forEach(function(c){ courses[c] = 1; });
+  Object.keys(DB.PD || {}).forEach(function(c){ courses[c] = 1; });
+  const dl = Object.keys(courses).filter(function(c){ return !(typeof _pcIsSurchargeRow === 'function' && _pcIsSurchargeRow(c)); }).sort()
+    .map(function(c){ return '<option value="' + escH(c) + '"></option>'; }).join('');
+  const inp = 'width:100%;padding:8px;border:1px solid var(--bd);border-radius:8px;font-size:13px;background:var(--sf);color:var(--t1);box-sizing:border-box;';
+  _qpModal('<div style="font-weight:800;font-size:14px;">✏️ ' + (isPC ? '여행사 요금 입력' : '서브 요금 입력') + '</div>'
+    + '<div style="font-size:11px;color:var(--t3);margin:2px 0 12px;">' + (isPC ? 'M_PriceClient' : 'M_PriceSub') + ' · ' + escH(nk) + '</div>'
+    + (!course ? '<div style="font-size:11px;color:#b45309;background:#fef3c7;border-radius:8px;padding:7px 9px;margin-bottom:10px;">⚠ 리포트에 <b>코스가 비어 있습니다.</b> 코스를 아래에 적어 요금을 넣거나, 리포트를 열어 코스부터 채우세요.'
+        + (id ? ' <button type="button" onclick="qpOpenReports(\'' + id + '\')" style="margin-left:4px;font-size:11px;padding:2px 8px;border-radius:6px;border:1px solid #f59e0b;background:#fff;cursor:pointer;">리포트 열기</button>' : '') + '</div>' : '')
+    + '<label style="font-size:11px;color:var(--t2);">코스</label><input id="qp-course" list="qp-courses" value="' + escH(entryKey || course || '') + '" style="' + inp + 'margin:3px 0 10px;"><datalist id="qp-courses">' + dl + '</datalist>'
+    + '<div style="display:flex;gap:8px;">'
+    + '<div style="flex:1;"><label style="font-size:11px;color:var(--t2);">인승 구간</label><select id="qp-bucket" style="' + inp + 'margin-top:3px;">'
+    + PC_SEAT_BUCKETS.map(function(k){ return '<option value="' + k + '"' + (k === (bucket || '25') ? ' selected' : '') + '>' + k + '인승</option>'; }).join('') + '</select></div>'
+    + '<div style="flex:1;"><label style="font-size:11px;color:var(--t2);">기본요금 ($)</label><input id="qp-rate" type="number" step="0.01" inputmode="decimal" value="' + (parseFloat(cur.rate) || '') + '" style="' + inp + 'margin-top:3px;"></div>'
+    + '<div style="flex:1;"><label style="font-size:11px;color:var(--t2);">OT/시간 ($)</label><input id="qp-ot" type="number" step="0.01" inputmode="decimal" value="' + (parseFloat(cur.ot) || '') + '" style="' + inp + 'margin-top:3px;"></div></div>'
+    + (seatNum ? '<div style="font-size:10px;color:var(--t3);margin-top:6px;">운행 좌석 ' + seatNum + '석 → ' + (bucket || '-') + '인승 구간에 적용됩니다.</div>' : '')
+    + '<div style="display:flex;gap:8px;margin-top:14px;">'
+    + (id ? '<button type="button" onclick="qpOpenReports(\'' + id + '\')" class="btn bgh" style="flex:1;font-size:12px;padding:9px;">📄 해당 리포트</button>' : '')
+    + '<button type="button" onclick="saveQuickPrice(this)" class="btn bac" style="flex:2;font-size:13px;padding:9px;font-weight:800;">💾 요금표에 저장</button></div>');
+}
+async function saveQuickPrice(btn){
+  const C = window._qpCur || {};
+  const kind = C.kind, name = C.name;
+  const g = _lockBtn(btn, '⏳ 저장 중...');
+  if(!g) return;
+  try {
+    const course = String((document.getElementById('qp-course')||{}).value || '').trim();
+    const bucket = String((document.getElementById('qp-bucket')||{}).value || '');
+    const rate = parseFloat((document.getElementById('qp-rate')||{}).value);
+    const otRaw = String((document.getElementById('qp-ot')||{}).value || '').trim();
+    if(!course){ _unlockBtn(g); toast('코스를 입력하세요','er'); return; }
+    if(isNaN(rate) || rate <= 0){ _unlockBtn(g); toast('기본요금을 입력하세요','er'); return; }
+    const isPC = kind === 'PC';
+    const T = isPC ? DB.PC : DB.PS;
+    const nk = _pxFindKey(T, name) || name;
+    if(!T[nk]) T[nk] = {};
+    const ck = _pxFindKey(T[nk], course) || course;
+    if(!T[nk][ck]){ T[nk][ck] = {max_hours:''}; PC_SEAT_BUCKETS.forEach(function(k){ T[nk][ck][k] = {rate:0, ot:0}; }); }
+    const prev = T[nk][ck][bucket] || {};
+    T[nk][ck][bucket] = {rate: Math.round(rate*100)/100, ot: otRaw === '' ? (parseFloat(prev.ot) || 0) : (parseFloat(otRaw) || 0)};
+    const rows = [];
+    Object.entries(T).forEach(function(en){ Object.entries(en[1]).forEach(function(cv){
+      const v = cv[1], o = isPC ? {Agency: en[0], Course: cv[0], max_hours: v.max_hours} : {SubCo: en[0], Course: cv[0], max_hours: v.max_hours};
+      PC_SEAT_BUCKETS.forEach(function(k){ o['seats_'+k+'_rate'] = v[k] ? v[k].rate : ''; o['seats_'+k+'_ot'] = v[k] ? v[k].ot : ''; });
+      rows.push(o); }); });
+    const body = isPC ? {action:'replace_master', sheet:'M_PriceClient', rows: rows} : {action:'replace_price_sub', rows: rows};
+    const res = await fetch(APPS_SCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain'}, redirect:'follow', body: JSON.stringify(body)});
+    const j = await res.json().catch(function(){ return {ok:false}; });
+    if(!j || j.ok === false) throw new Error((j && j.error) || '저장 실패');
+    _markDone(g, '✅ 저장됨');
+    toast(nk + ' · ' + ck + ' · ' + bucket + '인승 → $' + rate + ' 저장','ok');
+    try { _billMemo = null; _billMemoRef = null; } catch(e){}
+    setTimeout(function(){ const m = document.getElementById('qp-modal'); if(m) m.remove(); try { renderMissingPrices(); } catch(e){} }, 700);
+  } catch(err){
+    _unlockBtn(g);
+    toast('저장 실패: ' + (err && err.message || err), 'er');
+  }
+}
+function qpAddVehicle(id){
+  const rego = (window._qpArgs[id] || {}).rego || '';
+  try { openM('V', null); } catch(e){ toast('차량 등록 창을 열 수 없습니다','er'); return; }
+  setTimeout(function(){ const f = document.getElementById('f0'); if(f && !f.value) f.value = rego; }, 150);
+}
+
 // ⚠️ 단가 누락 패널 — 가격표(M_PriceClient)에 단가가 없어 청구가 드라이버 비용으로 잘못 잡히는
 //   여행사·코스 조합을 대시보드에 목록화. 검증된 _taRateMissing 재사용. 읽기전용·추가형(실패해도 대시보드 무관).
 //   최근 120일 · 개인/서브직접 제외(DC 빌링만). ta-check 컨테이너 재사용.
@@ -5190,8 +5294,8 @@ async function renderMissingPrices(){
       if(!_taRateMissing(r)) return;
       var seats = String(r.Seats||'').replace(/[^0-9]/g,'');
       var key = ag+'|'+course+'|'+seats;
-      if(!groups[key]) groups[key] = { agency:ag, course:course, seats:seats, count:0, last:'' };
-      groups[key].count++;
+      if(!groups[key]) groups[key] = { agency:ag, course:course, seats:seats, count:0, last:'', rows:[] };
+      groups[key].count++; if(r._rowIndex && groups[key].rows.length < 20) groups[key].rows.push(r._rowIndex);
       if(iso && iso > groups[key].last) groups[key].last = iso;
     });
     var list = Object.keys(groups).map(function(k){ return groups[k]; }).sort(function(a,b){ return b.count - a.count; });
@@ -5206,8 +5310,8 @@ async function renderMissingPrices(){
       var veh = _findVehByRego(rg);
       if(!veh){
         var uk = _normRego(rg);
-        if(!unknownRego[uk]) unknownRego[uk] = { rego: rg, count: 0, last: '' };
-        unknownRego[uk].count++; if(iso2 && iso2 > unknownRego[uk].last) unknownRego[uk].last = iso2;
+        if(!unknownRego[uk]) unknownRego[uk] = { rego: rg, count: 0, last: '', rows: [] };
+        unknownRego[uk].count++; if(r._rowIndex && unknownRego[uk].rows.length < 20) unknownRego[uk].rows.push(r._rowIndex); if(iso2 && iso2 > unknownRego[uk].last) unknownRego[uk].last = iso2;
         return;
       }
       var own = String(veh.Owner||'').trim();
@@ -5215,38 +5319,41 @@ async function renderMissingPrices(){
       var sc; try { sc = calcSubReport(r); } catch(e){ return; }
       if(!sc || !sc._subRateMissing) return;
       var sk = own+'|'+String(r.Attraction||'').trim()+'|'+(sc.capKey||'');
-      if(!subGroups[sk]) subGroups[sk] = { owner: own, course: String(r.Attraction||'').trim(), seats: sc.capKey||'', count: 0, last: '' };
-      subGroups[sk].count++; if(iso2 && iso2 > subGroups[sk].last) subGroups[sk].last = iso2;
+      if(!subGroups[sk]) subGroups[sk] = { owner: own, course: String(r.Attraction||'').trim(), seats: sc.capKey||'', count: 0, last: '', rows: [] };
+      subGroups[sk].count++; if(r._rowIndex && subGroups[sk].rows.length < 20) subGroups[sk].rows.push(r._rowIndex); if(iso2 && iso2 > subGroups[sk].last) subGroups[sk].last = iso2;
     });
     var subList = Object.keys(subGroups).map(function(k){ return subGroups[k]; }).sort(function(a,b){ return b.count - a.count; });
     var ukList = Object.keys(unknownRego).map(function(k){ return unknownRego[k]; }).sort(function(a,b){ return b.count - a.count; });
-    var _row = function(left, cnt, last){
-      return '<div style="display:flex;align-items:center;gap:8px;font-size:12px;padding:4px 0;border-bottom:1px solid var(--b1);">'
-        + '<span style="flex:1;color:var(--t2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'+ left +'</span>'
+    // ★ 2026-12-20 바로 입력 버튼 (요금 입력 · 해당 리포트 · 차량 등록)
+    var _qb = function(onclick, lbl, primary){ return '<button type="button" onclick="'+onclick+'" style="font-size:10px;padding:3px 8px;border-radius:6px;cursor:pointer;font-weight:700;white-space:nowrap;border:1px solid '+(primary?'var(--ac)':'var(--bd)')+';background:'+(primary?'var(--ac)':'var(--sf)')+';color:'+(primary?'#fff':'var(--t2)')+';">'+lbl+'</button>'; };
+    var _qpN = 0;
+    var _qpReg = function(args, rows){ var id = 'qp' + (++_qpN); window._qpArgs[id] = args; window._qpRows[id] = (rows||[]).slice(); return id; };
+    var _row = function(left, cnt, last, acts){
+      return '<div style="display:flex;align-items:center;gap:8px;font-size:12px;padding:4px 0;border-bottom:1px solid var(--b1);flex-wrap:wrap;">'
+        + '<span style="flex:1;min-width:140px;color:var(--t2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'+ left +'</span>'
         + '<span style="width:44px;text-align:right;font-family:var(--fn);color:#b45309;font-weight:700;">'+ cnt +'건</span>'
-        + '<span style="width:74px;text-align:right;color:var(--t3);font-size:11px;">'+ (last? fmtDate(last):'') +'</span></div>';
+        + '<span style="width:74px;text-align:right;color:var(--t3);font-size:11px;">'+ (last? fmtDate(last):'') +'</span>'
+        + (acts ? '<span style="display:flex;gap:4px;">'+ acts +'</span>' : '') + '</div>';
     };
     var extraHtml = '';
     if(subList.length){
       extraHtml += '<div class="shd" style="margin-top:10px"><div class="stl" style="color:#b45309;">⚠️ 서브 요금 없음 — 서브 기본급 $0으로 계산된 운행 '+ subList.reduce(function(s,g){return s+g.count;},0) +'건</div>'
         + '<div class="ssb"><code>M_PriceSub</code>에 이 서브·코스·좌석 요금이 없어 <b>서브에게 서차지만 지급</b>되고 있습니다. 서브 요금표에 채우면 다음 SUB 동기화부터 반영됩니다.</div></div>'
-        + '<div class="crd" style="padding:10px 12px;">' + subList.slice(0,20).map(function(g){ return _row('<b>'+escH(g.owner)+'</b> · '+escH(g.course)+(g.seats?' <span style="color:var(--t3);">('+escH(g.seats)+'석)</span>':''), g.count, g.last); }).join('')
+        + '<div class="crd" style="padding:10px 12px;">' + subList.slice(0,20).map(function(g){ var id = _qpReg({kind:'PS', name:g.owner, course:g.course, seats:g.seats}, g.rows); return _row('<b>'+escH(g.owner)+'</b> · '+(g.course ? escH(g.course) : '<span style="color:#dc2626;">코스 없음</span>')+(g.seats?' <span style="color:var(--t3);">('+escH(g.seats)+'석)</span>':''), g.count, g.last, _qb('openQuickPrice(\''+id+'\')','✏️ 요금 입력',true) + _qb('qpOpenReports(\''+id+'\')','📄 리포트')); }).join('')
         + (subList.length>20?'<div style="font-size:11px;color:var(--t3);margin-top:6px;">…외 '+(subList.length-20)+'개 조합 더</div>':'') + '</div>';
     }
     if(ukList.length){
       extraHtml += '<div class="shd" style="margin-top:10px"><div class="stl" style="color:#b45309;">⚠️ 마스터에 없는 차량번호 — '+ ukList.reduce(function(s,g){return s+g.count;},0) +'건</div>'
         + '<div class="ssb">Daily Report의 차량번호가 <code>M_Vehicles</code>에 없어 <b>소유자(서브/자사)를 판정할 수 없습니다</b> — 서브 차량이면 지급이 누락됩니다. 오타면 리포트를, 새 차량이면 차량 마스터를 등록하세요.</div></div>'
-        + '<div class="crd" style="padding:10px 12px;">' + ukList.slice(0,20).map(function(g){ return _row('<b>'+escH(g.rego)+'</b>', g.count, g.last); }).join('') + '</div>';
+        + '<div class="crd" style="padding:10px 12px;">' + ukList.slice(0,20).map(function(g){ var id = _qpReg({rego:g.rego}, g.rows); return _row('<b>'+escH(g.rego)+'</b>', g.count, g.last, _qb('qpAddVehicle(\''+id+'\')','🚌 차량 등록',true) + _qb('qpOpenReports(\''+id+'\')','📄 리포트')); }).join('') + '</div>';
     }
     if(!list.length && !extraHtml){ el.style.display='none'; el.innerHTML=''; return; }
     if(!list.length){ el.style.display=''; el.innerHTML = extraHtml; return; }
     var totalTrips = list.reduce(function(s,g){ return s + g.count; }, 0);
     var rows = list.slice(0,20).map(function(g){
-      return '<div style="display:flex;align-items:center;gap:8px;font-size:12px;padding:4px 0;border-bottom:1px solid var(--b1);">'
-        + '<span style="flex:1;color:var(--t2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><b>'+ escH(g.agency) +'</b> · '+ escH(g.course) + (g.seats? ' <span style="color:var(--t3);">('+g.seats+'석)</span>':'') +'</span>'
-        + '<span style="width:44px;text-align:right;font-family:var(--fn);color:#b45309;font-weight:700;">'+ g.count +'건</span>'
-        + '<span style="width:74px;text-align:right;color:var(--t3);font-size:11px;">'+ (g.last? fmtDate(g.last):'') +'</span>'
-        + '</div>';
+      var id = _qpReg({kind:'PC', name:g.agency, course:g.course, seats:g.seats}, g.rows);
+      return _row('<b>'+ escH(g.agency) +'</b> · '+ escH(g.course) + (g.seats? ' <span style="color:var(--t3);">('+g.seats+'석)</span>':''), g.count, g.last,
+        _qb('openQuickPrice(\''+id+'\')','✏️ 요금 입력',true) + _qb('qpOpenReports(\''+id+'\')','📄 리포트'));
     }).join('');
     el.style.display='';
     el.innerHTML = '<div class="shd" style="margin-top:10px"><div class="stl" style="color:#b45309;">⚠️ 단가 누락 — 가격표에 단가 없는 운행 '+ totalTrips +'건 <span style="font-size:11px;font-weight:600;">('+ list.length +'개 조합)</span></div>'
