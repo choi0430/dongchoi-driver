@@ -12524,6 +12524,7 @@ function _schJumpToDay(dateStr){
         if(n.scrollHeight > (window.innerHeight || 800) * 0.6){
           n.style.maxHeight = BOX_MAXH;
           n.style.overflowY = 'auto';
+          n.classList.add('dc-sbox');
           n.style.webkitOverflowScrolling = 'touch';
         }
         break;
@@ -12540,6 +12541,17 @@ function _schJumpToDay(dateStr){
   }
   function schedule(){ if(!_t) _t = setTimeout(scan, 200); }
   function start(){
+    // 스크롤바를 항상 보이게 (휴대폰·맥의 '자동 숨김' 스크롤바 대신 굵은 막대)
+    try {
+      const st = document.createElement('style');
+      st.textContent = '.dc-sbox{scrollbar-width:auto;scrollbar-color:#94a3b8 #e2e8f0}'
+        + '.dc-sbox::-webkit-scrollbar{height:12px;width:10px;-webkit-appearance:none}'
+        + '.dc-sbox::-webkit-scrollbar-thumb{background:#94a3b8;border-radius:6px;border:2px solid #e2e8f0}'
+        + '.dc-sbox::-webkit-scrollbar-thumb:hover{background:#64748b}'
+        + '.dc-sbox::-webkit-scrollbar-track{background:#e2e8f0}'
+        + '.dc-sbox::-webkit-scrollbar-corner{background:#e2e8f0}';
+      document.head.appendChild(st);
+    } catch(e){}
     try { new MutationObserver(schedule).observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['class']}); } catch(e){}
     window.addEventListener('resize', schedule);
     schedule();
@@ -12876,8 +12888,8 @@ function _renderScheduleTimeline(wrap, periodEl){
     return;
   }
   const leaveBy = (typeof _schLeaveByDate !== 'undefined' && _schLeaveByDate) ? _schLeaveByDate : {};
-  const CW = _tlMode === 'sch' ? 78 : 86, HW = 210;
-  html += '<div data-nosticky="1" style="overflow:auto;-webkit-overflow-scrolling:touch;max-height:calc(100dvh - var(--st,0px) - var(--sb,0px) - 150px);min-height:260px;border-top:1px solid var(--b1);"><table style="border-collapse:separate;border-spacing:0;table-layout:fixed;width:' + (HW + CW * days.length) + 'px;font-size:10px;">'
+  const CW = _tlMode === 'sch' ? 78 : 86, HW = (window.innerWidth || 1000) < 600 ? 130 : 210;   // 휴대폰은 왼쪽 칸 좁게
+  html += '<div data-nosticky="1" class="dc-sbox" style="overflow:auto;-webkit-overflow-scrolling:touch;max-height:calc(100dvh - var(--st,0px) - var(--sb,0px) - 150px);min-height:260px;border-top:1px solid var(--b1);"><table style="border-collapse:separate;border-spacing:0;table-layout:fixed;width:' + (HW + CW * days.length) + 'px;font-size:10px;">'
     + '<thead><tr><th style="position:sticky;left:0;top:0;z-index:6;background:var(--sf);width:' + HW + 'px;border-bottom:2px solid var(--bd);padding:4px 6px;text-align:left;font-size:10px;color:var(--t3);">' + (G === 'vehicle' ? '차량' : G === 'driver' ? '기사' : '투어') + '</th>'
     + days.map(function(d){
         const dw = new Date(d + 'T00:00:00').getDay();
@@ -12986,7 +12998,19 @@ function _renderScheduleTimeline(wrap, periodEl){
     + '<div style="padding:4px 14px 0;font-size:9px;color:var(--t3);line-height:1.5;">※ 칸 색 = 차량 소유 회사 (점선 = 서브 배정) · 금액: 리포트가 있으면 실제 계산, 없으면 가격표 기준 예상(~) · ✎ = 수정된 금액 · 마진 = 청구 − 서브 지급 − 기사 비용 · 한 번 누르면 미리보기/금액 수정, 두 번 누르면 일정 편집'
     + (G !== 'tour' ? ' · 차량·기사 보기의 "n일 · %" = 기간 중 운행한 날과 비율 (운행 없는 자사 차량·기사도 표시)' : '') + '</div>';
   wrap.innerHTML = html;
+  try { requestAnimationFrame(_tlFitBox); } catch(e){}
 }
+// ★ 2026-12-20 타임라인 상자 높이를 지금 보이는 화면 아래 끝까지로 맞춤 → 가로 스크롤바가 처음부터 화면 안에 보임
+function _tlFitBox(){
+  const box = document.querySelector('#sch-cal-wrap [data-nosticky]');
+  if(!box || !box.offsetParent) return;
+  const cont = box.closest('.cont');
+  const cr = cont ? cont.getBoundingClientRect() : {top: 0, bottom: window.innerHeight};
+  const top = Math.max(box.getBoundingClientRect().top, cr.top);
+  const avail = Math.floor(cr.bottom - top - 12);
+  box.style.maxHeight = Math.max(320, avail) + 'px';
+}
+window.addEventListener('resize', function(){ if(typeof _schCalMode !== 'undefined' && _schCalMode === 'timeline') _tlFitBox(); });
 
 // ── 금액 수정 모달 ──
 function openTimelineAmountEdit(id){
