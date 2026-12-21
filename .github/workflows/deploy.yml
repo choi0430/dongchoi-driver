@@ -24,10 +24,20 @@ jobs:
         with:
           fetch-depth: 1
 
+      # ★ 보안: 저장소 전체가 아닌 앱 실행에 필요한 정적 파일만 배포
+      #   (dc-fleet-backend 등 백엔드 코드·문서가 웹에 공개되지 않도록)
+      - name: Stage static files only
+        run: |
+          mkdir -p _site
+          cp index.html admin.html manifest.json sw.js _site/
+          cp dc-*.js _site/
+          if [ -d assets ]; then cp -r assets _site/; fi
+          ls -la _site
+
       - name: Upload HTML pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: "."
+          path: "_site"
 
   report-build-status:
     name: Report Build Status
