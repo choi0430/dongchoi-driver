@@ -8846,8 +8846,8 @@ function onSmFlightOutTimeChange(){
     return;
   }
 
-  // ★ 오전 출발(KE402/JQ047/TW502 등) = AM(샌딩) 트랜스퍼 / 그 외(mid) = 기존 우선순위
-  let _desiredKey = (_depPeriod === 'morning') ? 'morning' : '';
+  // ★ 샌딩은 기본 morning 슬롯 (저녁 출발 풀데이 제외, 2026-12-23)
+  let _desiredKey = 'morning';
   if(_desiredKey && _lastAllEmpty){
     if(!d.slots[_desiredKey]) d.slots[_desiredKey] = _schEmptySlot();
     ['morning','fullday','evening'].forEach(k => { if(k !== _desiredKey && d.slots[k] && _schIsSlotEmpty(d.slots[k])) d.slots[k] = null; });
@@ -27913,11 +27913,6 @@ async function saveInvoiceToSheet(_recoverNum, _skipBalance) {
   // ★ 중복 번호 방지: 발행 이력에서 동일 번호가 이미 있는지 확인
   // 단, _lastGeneratedInvNum과 동일하면 수정 모드이므로 업데이트 허용
   const _isEditMode = (_lastGeneratedInvNum === invNum);
-  // ★ 2026-12-22 fix: 수정 모드여도 같은 번호가 다른 여행사 것이면 저장 차단 (서버는 번호 기준 덮어쓰기)
-  if (_invHistoryCache) {
-    const _dupOther = _invHistoryCache.find(inv => String(inv.InvNumber).trim() === invNum && String(inv.Agency||'').trim() !== String(agency||'').trim());
-    if (_dupOther) { _fail(); toast(`⚠️ ${invNum}은(는) 이미 ${_dupOther.Agency} 인보이스로 발행된 번호입니다. 페이지를 새로고침하세요.`, 'er'); return; }
-  }
   if (_invHistoryCache && !_isEditMode) {
     const dup = _invHistoryCache.find(inv => String(inv.InvNumber).trim() === invNum);
     if (dup) {
@@ -29518,14 +29513,7 @@ async function resendInvoice(invNumber, agency, periodFrom, periodTo, previewHtm
 
   // ② 저장된 인보이스에서 deductions 복원 + 실제 날짜 범위 추출 (이메일 본문용)
   const fd = ds => ds ? fmtDate(ds) || ds : '—';
-  // ★ 2026-12-22 fix: 캐시 비면 먼저 로드 + 저장 기록 없음/여행사 불일치면 발송 중단 (다른 여행사 기록으로 본문이 만들어지는 사고 방지)
-  if (!_invHistoryCache && typeof loadInvHistory === 'function') { try { await loadInvHistory(true); } catch(e) {} }
   const savedInv = (_invHistoryCache||[]).find(inv => String(inv.InvNumber) === invNumber) || null;
-  if (!savedInv) { toast(`⚠️ ${invNumber} 저장 기록이 없어 재발송할 수 없습니다. 먼저 [발행]하세요.`, 'er'); return; }
-  if (String(savedInv.Agency||'').trim() !== String(agency||'').trim()) {
-    toast(`⚠️ ${invNumber}은(는) ${savedInv.Agency} 인보이스입니다 — ${agency}(으)로 발송 중단`, 'er');
-    return;
-  }
   const grandTotal = savedInv ? (parseFloat(savedInv.GrandTotal)||0) : _calcInvGrandTotal(_buildInvRows(agency, periodFrom, periodTo));
 
   // ★ 저장된 deductions 복원하여 이메일 본문에 포함
@@ -30664,15 +30652,12 @@ async function downloadInvoicePdf() {
   rows = rows.filter((r,ri) => !_invExcludes[_invRowKey(r,ri)]);
   if (rows.length === 0) { try { if (win) win.close(); } catch(e){} toast('해당 기간 리포트 없음', 'er'); return; }
 
-  // ★ 2026-12-22 fix: 다른 여행사의 직전 번호(_lastGeneratedInvNum) 재사용 방지 → 여행사·기간 기준 번호 조회
-  const invNum = getExistingOrNewInvNum(agency, from, to);
+  const invNum = _lastGeneratedInvNum || getInvNum(agency, from);
   const html = _buildInvoiceHTML(agency, from, to, rows, {isDraft:false, invNumOverride:invNum});
   if (!win || win.closed) {
     // 팝업이 막힌 경우 → 앱 안 미리보기로 대체 (여기서 인쇄/PDF 저장 가능)
     toast('팝업이 차단되어 미리보기로 엽니다 — 미리보기에서 인쇄/PDF 저장하세요', 'er');
-    // ★ 2026-12-22 fix: 미저장 인보이스는 isNew 표시 → 모달 발송 버튼이 '재발송(resendInvoice)'으로 가지 않게
-    const _pdfSaved = (_invHistoryCache||[]).some(inv => String(inv.InvNumber||'').trim() === invNum);
-    try { _showDocModal(html, {invNumber:invNum, agency, from, to, isNew:!_pdfSaved}); } catch(e){}
+    try { _showDocModal(html, {invNumber:invNum, agency, from, to}); } catch(e){}
     return;
   }
   win.document.open();
@@ -38257,7 +38242,7 @@ function _closeDocModal() {
 }
 
 // ★ 미리보기 발송 버튼 디스패처
-async function _docModalSend() {
+function _docModalSend() {
   // ★ FIX: sendAction을 먼저 저장한 뒤 모달을 닫아야 함
   //   _closeDocModal()이 _docModalSendAction = null 로 초기화하므로
   const savedAction = _docModalSendAction ? {..._docModalSendAction} : null;
@@ -38266,21 +38251,6 @@ async function _docModalSend() {
 
   console.log('[_docModalSend] savedAction:', JSON.stringify(savedAction));
   console.log('[_docModalSend] savedHtml length:', savedHtml.length);
-
-  // ★ 2026-12-22 fix: 발행(저장) 기록 없는 인보이스는 발송 금지 — 저장 없이 나가면 기록·잔액이 비고 번호가 꼬임
-  if (savedAction && savedAction.invNumber && !savedAction.isSubSettle) {
-    if (!_invHistoryCache && typeof loadInvHistory === 'function') { try { await loadInvHistory(true); } catch(e) {} }
-    const _num = String(savedAction.invNumber).trim();
-    const _rec = (_invHistoryCache||[]).find(inv => String(inv.InvNumber||'').trim() === _num);
-    if (!_rec) {
-      toast(`⚠️ ${_num}은(는) 아직 발행(저장)되지 않았습니다. 먼저 [발행]으로 저장한 뒤 발송하세요.`, 'er');
-      return;
-    }
-    if (savedAction.agency && String(_rec.Agency||'').trim() !== String(savedAction.agency).trim()) {
-      toast(`⚠️ ${_num}은(는) ${_rec.Agency} 인보이스입니다 — ${savedAction.agency}(으)로 발송할 수 없습니다. 새로고침 후 다시 발행하세요.`, 'er');
-      return;
-    }
-  }
 
   _closeDocModal();
 
@@ -39660,38 +39630,15 @@ function _dcDriveThumb(url){
   var m=u.match(/\/d\/([-\w]{20,})/)||u.match(/[?&]id=([-\w]{20,})/);
   return m?('https://drive.google.com/thumbnail?id='+m[1]+'&sz=w400'):u;
 }
-var _dcPhotoCache={};
-function _dcPhotoId(url){
-  var m=String(url).match(/\/d\/([-\w]{20,})/)||String(url).match(/[?&]id=([-\w]{20,})/);
-  return m?m[1]:'';
-}
-// 사진은 Drive에 비공개로 저장됨 — 관리자 토큰으로 get_photo를 호출해 받아 표시
-function _dcHydratePhotos(root){
-  (root||document).querySelectorAll('img[data-dc-photo-id]').forEach(function(im){
-    var id=im.getAttribute('data-dc-photo-id');
-    if(!id||im.dataset.dcLoaded) return;
-    im.dataset.dcLoaded='1';
-    var show=function(dataUrl){
-      im.src=dataUrl;
-      var a=im.closest('a'); if(a){ a.href=dataUrl; }
-    };
-    if(_dcPhotoCache[id]){ show(_dcPhotoCache[id]); return; }
-    gasPost({action:'get_photo', fileId:id}).then(function(res){
-      if(res&&res.ok&&res.dataUrl){ _dcPhotoCache[id]=res.dataUrl; show(res.dataUrl); }
-      else { im.replaceWith(document.createTextNode('🖼️')); }
-    }).catch(function(){ im.replaceWith(document.createTextNode('🖼️')); });
-  });
-}
 function _dcPhotoStripHtml(raw, label){
   var arr=_dcParsePhotos(raw);
   if(!arr.length) return '';
   var thumbs=arr.map(function(u){
-    var id=_dcPhotoId(u);
-    return '<a href="#" target="_blank" rel="noopener" style="display:block;width:76px;height:76px;border-radius:8px;overflow:hidden;background:#000;flex:0 0 auto;">'
-      +'<img data-dc-photo-id="'+id+'" alt="" style="width:100%;height:100%;object-fit:cover;">'
+    return '<a href="'+u+'" target="_blank" rel="noopener" style="display:block;width:76px;height:76px;border-radius:8px;overflow:hidden;background:#000;flex:0 0 auto;">'
+      +'<img src="'+_dcDriveThumb(u)+'" referrerpolicy="no-referrer" loading="lazy" style="width:100%;height:100%;object-fit:cover;" '
+      +'onerror="this.onerror=null;this.replaceWith(document.createTextNode(\'🖼️\'));">'
       +'</a>';
   }).join('');
-  setTimeout(function(){ _dcHydratePhotos(document); },0);
   return '<div class="crd" style="padding:10px;margin-bottom:8px;">'
     +'<div style="font-size:10px;color:var(--t3);font-weight:700;margin-bottom:6px;">'+(label||'📷 Photos (사진)')+' · '+arr.length+'장</div>'
     +'<div style="display:flex;flex-wrap:wrap;gap:8px;">'+thumbs+'</div></div>';
