@@ -39630,15 +39630,38 @@ function _dcDriveThumb(url){
   var m=u.match(/\/d\/([-\w]{20,})/)||u.match(/[?&]id=([-\w]{20,})/);
   return m?('https://drive.google.com/thumbnail?id='+m[1]+'&sz=w400'):u;
 }
+var _dcPhotoCache={};
+function _dcPhotoId(url){
+  var m=String(url).match(/\/d\/([-\w]{20,})/)||String(url).match(/[?&]id=([-\w]{20,})/);
+  return m?m[1]:'';
+}
+// 사진은 Drive에 비공개로 저장됨 — 관리자 토큰으로 get_photo를 호출해 받아 표시
+function _dcHydratePhotos(root){
+  (root||document).querySelectorAll('img[data-dc-photo-id]').forEach(function(im){
+    var id=im.getAttribute('data-dc-photo-id');
+    if(!id||im.dataset.dcLoaded) return;
+    im.dataset.dcLoaded='1';
+    var show=function(dataUrl){
+      im.src=dataUrl;
+      var a=im.closest('a'); if(a){ a.href=dataUrl; }
+    };
+    if(_dcPhotoCache[id]){ show(_dcPhotoCache[id]); return; }
+    gasPost({action:'get_photo', fileId:id}).then(function(res){
+      if(res&&res.ok&&res.dataUrl){ _dcPhotoCache[id]=res.dataUrl; show(res.dataUrl); }
+      else { im.replaceWith(document.createTextNode('🖼️')); }
+    }).catch(function(){ im.replaceWith(document.createTextNode('🖼️')); });
+  });
+}
 function _dcPhotoStripHtml(raw, label){
   var arr=_dcParsePhotos(raw);
   if(!arr.length) return '';
   var thumbs=arr.map(function(u){
-    return '<a href="'+u+'" target="_blank" rel="noopener" style="display:block;width:76px;height:76px;border-radius:8px;overflow:hidden;background:#000;flex:0 0 auto;">'
-      +'<img src="'+_dcDriveThumb(u)+'" referrerpolicy="no-referrer" loading="lazy" style="width:100%;height:100%;object-fit:cover;" '
-      +'onerror="this.onerror=null;this.replaceWith(document.createTextNode(\'🖼️\'));">'
+    var id=_dcPhotoId(u);
+    return '<a href="#" target="_blank" rel="noopener" style="display:block;width:76px;height:76px;border-radius:8px;overflow:hidden;background:#000;flex:0 0 auto;">'
+      +'<img data-dc-photo-id="'+id+'" alt="" style="width:100%;height:100%;object-fit:cover;">'
       +'</a>';
   }).join('');
+  setTimeout(function(){ _dcHydratePhotos(document); },0);
   return '<div class="crd" style="padding:10px;margin-bottom:8px;">'
     +'<div style="font-size:10px;color:var(--t3);font-weight:700;margin-bottom:6px;">'+(label||'📷 Photos (사진)')+' · '+arr.length+'장</div>'
     +'<div style="display:flex;flex-wrap:wrap;gap:8px;">'+thumbs+'</div></div>';
