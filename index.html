@@ -9668,7 +9668,11 @@ function autoFillDRSurcharges(force){
 
   // ── 5) SVC 자동 추천 ────────────────────────────────────
   const curSvc = cselGetValue('f-svc-select');
-  if((force || !curSvc) && seats && att){
+  const _isPrivateNightSvc = (document.getElementById('f-night-type')?.value || '').startsWith('private_');
+  if(_isPrivateNightSvc){
+    // 개인 야경: 기본 수당 $0 고정 (자동 추천으로 덮어쓰지 않음)
+    if(curSvc !== '0'){ cselSetValue('f-svc-select', '0'); onSvcSelectChange(); }
+  } else if((force || !curSvc) && seats && att){
     const sk5   = seatKey(seats);
     const courseData5 = getCourseData(att);
     // getCourseData → getPDCourseFromMaster 구조: courseData[sk].base
@@ -14511,7 +14515,7 @@ async function _handlePhotoSelect(kind, inputEl, meta){
         ph.innerHTML = '';
         ph.style.background = '#000';
         const im = document.createElement('img');
-        im.src = dataUrl; // 사진은 비공개 저장 — 미리보기는 방금 찍은 로컬 이미지로 표시
+        im.src = res.thumb || res.url;
         im.referrerPolicy = 'no-referrer';
         im.style.cssText = 'width:100%;height:100%;object-fit:cover;';
         ph.appendChild(im);
