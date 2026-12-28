@@ -3252,6 +3252,53 @@ function _softReauth(reason){
 //   서버(Apps Script) 요청마다: 무슨 요청인지 · 걸린 시간 · 받은 크기 · 그중 서버 처리 시간(_srvMs)을 화면 왼쪽 아래에 표시.
 //   네트워크·서버 대기 = 전체 − 서버 처리. 켜져 있을 때만 표시하고, 꺼져 있으면 아무 영향 없음.
 var _perfLog = [];
+var _PERF_APP = 'admin'; // ★ 2026-12-27 측정 장치
+// ★ 2026-12-27 측정 장치 확장: 패널을 켜지 않아도 액션별 누적 + 첫 화면 3시점을
+//   이 기기 localStorage에 가볍게 기록 (본문은 읽지 않음 → 추가 부담 최소).
+//   확인: 주소 뒤 ?perf=1 (패널) 또는 콘솔에서 dcPerfStats()
+var _perfFirst = { htmlMs: null, loginMs: null, dataMs: null };
+try {
+  var _nav = (performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || null;
+  if (_nav) _perfFirst.htmlMs = Math.round(_nav.responseEnd);
+  else if (performance.timing) _perfFirst.htmlMs = performance.timing.responseEnd - performance.timing.navigationStart;
+} catch(e) {}
+function _perfAgg(label, ms, ok){
+  try {
+    var KEY = 'dc_perf_stats_v1';
+    var all = {};
+    try { all = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch(e) { all = {}; }
+    var st = all[label] || { n: 0, total: 0, max: 0, last: 0, err: 0 };
+    st.n++; st.total += ms; st.last = ms; if (ms > st.max) st.max = ms; if (!ok) st.err++;
+    all[label] = st;
+    localStorage.setItem(KEY, JSON.stringify(all));
+    // 첫 화면 시점: 로그인 완료 → 첫 데이터(번들/마스터) 표시
+    var act = String(label).split(' · ')[0];
+    if (_perfFirst.loginMs == null && act === 'login' && ok) _perfFirst.loginMs = Math.round(performance.now());
+    if (_perfFirst.dataMs == null && _perfFirst.loginMs != null &&
+        ['get_driver_bundle','get_admin_bundle','get_all_masters','get_schedule'].indexOf(act) >= 0 && ok) {
+      requestAnimationFrame(function(){
+        try {
+          _perfFirst.dataMs = Math.round(performance.now());
+          var FK = 'dc_perf_first_v1';
+          var list = [];
+          try { list = JSON.parse(localStorage.getItem(FK) || '[]'); } catch(e) { list = []; }
+          list.push({ at: new Date().toISOString(), app: _PERF_APP, htmlMs: _perfFirst.htmlMs, loginMs: _perfFirst.loginMs, dataMs: _perfFirst.dataMs });
+          localStorage.setItem(FK, JSON.stringify(list.slice(-50)));
+          console.log('[perf] 첫 화면 html=' + _perfFirst.htmlMs + 'ms login=' + _perfFirst.loginMs + 'ms data=' + _perfFirst.dataMs + 'ms');
+          if (_perfOn()) _perfRender();
+        } catch(e) {}
+      });
+    }
+  } catch(e) {}
+}
+function dcPerfStats(){
+  var out = { app: _PERF_APP, first: _perfFirst, actions: {}, firstHistory: [] };
+  try { out.actions = JSON.parse(localStorage.getItem('dc_perf_stats_v1') || '{}'); } catch(e) {}
+  try { out.firstHistory = JSON.parse(localStorage.getItem('dc_perf_first_v1') || '[]'); } catch(e) {}
+  Object.keys(out.actions).forEach(function(k){ var st = out.actions[k]; st.avgMs = Math.round(st.total / st.n); });
+  console.log('[perf]', out);
+  return out;
+}
 function _perfOn(){
   try {
     if (/[?&]perf=1\b/.test(location.search)) localStorage.setItem('dc_perf', '1');
@@ -3261,7 +3308,6 @@ function _perfOn(){
 }
 function _perfWrap(p, input, init, gasUrl){
   try {
-    if (!_perfOn()) return p;
     var url = typeof input === 'string' ? input : (input && input.url) || '';
     if (url.indexOf(gasUrl) !== 0) return p;
     var body = String((init && init.body) || '');
@@ -3269,16 +3315,23 @@ function _perfWrap(p, input, init, gasUrl){
     var sm = body.match(/"sheet"\s*:\s*"([^"]+)"/) || url.match(/[?&]sheet=([^&]+)/);
     var label = (am ? decodeURIComponent(am[1]) : '?') + (sm ? ' · ' + decodeURIComponent(sm[1]) : '');
     var t0 = Date.now(), tPage = Math.round(performance.now());
+    if (!_perfOn()) {
+      // 패널 꺼짐: 본문 읽지 않고 시간만 누적 (측정 부담 최소)
+      return p.then(function(res){ _perfAgg(label, Date.now() - t0, !!(res && res.ok)); return res; },
+                    function(err){ _perfAgg(label, Date.now() - t0, false); throw err; });
+    }
     return p.then(function(res){
       try {
         res.clone().text().then(function(t){
           var srv = (t.match(/"_srvMs":(\d+)/) || [])[1];
+          _perfAgg(label, Date.now() - t0, true);
           _perfLog.push({a: label, at: tPage, ms: Date.now() - t0, kb: Math.round(t.length / 102.4) / 10, srv: srv ? +srv : null});
           _perfRender();
         }).catch(function(){});
       } catch(e) {}
       return res;
     }, function(err){
+      _perfAgg(label, Date.now() - t0, false);
       _perfLog.push({a: label + ' ❌', at: tPage, ms: Date.now() - t0, kb: 0, srv: null}); _perfRender(); throw err;
     });
   } catch(e) { return p; }
@@ -3297,7 +3350,8 @@ function _perfRender(){
     var last = _perfLog.reduce(function(a, x){ return Math.max(a, x.at + x.ms); }, 0);
     el.innerHTML = '<div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:3px;color:#fbbf24;font-weight:700">'
       + '<span>⏱ 요청 ' + _perfLog.length + '건 · 합계 ' + (tot/1000).toFixed(1) + '초 · ' + Math.round(kb) + 'KB · 마지막 응답 ' + (last/1000).toFixed(1) + '초</span>'
-      + '<span><a href="javascript:void(0)" onclick="_perfCopy()" style="color:#93c5fd">복사</a> <a href="javascript:void(0)" onclick="try{localStorage.removeItem(\'dc_perf\')}catch(e){};document.getElementById(\'perf-panel\').remove()" style="color:#fca5a5">끄기</a></span></div>'
+      + '<span>' + (_PERF_APP === 'admin' ? '<a href="javascript:void(0)" onclick="_perfServerStats()" style="color:#86efac">서버통계</a> ' : '') + '<a href="javascript:void(0)" onclick="_perfCopy()" style="color:#93c5fd">복사</a> <a href="javascript:void(0)" onclick="try{localStorage.removeItem(\'dc_perf\')}catch(e){};document.getElementById(\'perf-panel\').remove()" style="color:#fca5a5">끄기</a></span></div>'
+      + '<div style="color:#93c5fd">첫 화면 html ' + _perfFirst.htmlMs + 'ms · login ' + _perfFirst.loginMs + 'ms · data ' + _perfFirst.dataMs + 'ms</div>'
       + rows.map(function(x){
           var c = x.ms > 5000 ? '#f87171' : x.ms > 2500 ? '#fbbf24' : '#86efac';
           return '<div><span style="color:#9ca3af">' + (x.at/1000).toFixed(1) + 's</span> <span style="color:' + c + '">' + (x.ms/1000).toFixed(2) + 's</span>'
@@ -3314,6 +3368,20 @@ function _perfCopy(){
 function _perfShowText(t){
   var el = document.getElementById('perf-panel'); if (!el) return;
   el.insertAdjacentHTML('beforeend', '<textarea style="width:100%;height:120px;font:10px monospace" onfocus="this.select()">' + t.replace(/</g, '&lt;') + '</textarea>');
+}
+function _perfServerStats(){
+  // ★ 2026-12-27: 서버 액션별 통계 조회 + Perf_Log 스냅샷 저장 (관리자 전용)
+  try {
+    fetch(APPS_SCRIPT_URL + '?action=get_perf_stats&snapshot=1').then(function(r){ return r.json(); }).then(function(j){
+      if (!j || !j.ok) { _perfShowText('서버 통계 조회 실패: ' + JSON.stringify(j)); return; }
+      var lines = ['서버 액션별 통계 (총시간 순) snapshot=' + (j.snapshotSaved ? '저장됨' : '실패')];
+      (j.rows || []).forEach(function(r){
+        lines.push(r.action + '\t' + r.n + '회\t평균 ' + (r.avgMs/1000).toFixed(2) + 's\tp95~' + (r.p95Ms/1000).toFixed(1) + 's\t최대 ' + (r.maxMs/1000).toFixed(2) + 's\t오류 ' + r.err);
+      });
+      _perfShowText(lines.join('\n'));
+      console.log('[perf] server', j);
+    }).catch(function(e){ _perfShowText('서버 통계 조회 오류: ' + e); });
+  } catch(e) {}
 }
 
 (function installFetchInterceptor(){
