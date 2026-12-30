@@ -3925,8 +3925,10 @@ function diagnoseUninvoiced(){
       if(r.Private==='Y' || (r.Agency||'').toUpperCase()==='PRIVATE') return false;
       const tc=pickTourCode(r).toUpperCase(); const ag=String(r.Agency||'').trim().toUpperCase();
       if(!tc||!ag) return false;
-      const be=(typeof _scheduleBillingMap!=='undefined')?_scheduleBillingMap[tc]:undefined;
-      if(be!==undefined && typeof isBillingEntityDC==='function' && !isBillingEntityDC(be)) return false;
+      // DR 자체 Billing_Entity 우선, 없으면 Schedule 맵 (맵 키 원본 대소문자 조회 포함) — 알림과 동일 기준
+      const drBE=String(r.Billing_Entity||r.BillingEntity||'').trim();
+      const be=drBE || ((typeof _scheduleBillingMap!=='undefined')?(_scheduleBillingMap[tc]!==undefined?_scheduleBillingMap[tc]:_scheduleBillingMap[pickTourCode(r)]):undefined);
+      if(be!==undefined && be!=='' && typeof isBillingEntityDC==='function' && !isBillingEntityDC(be)) return false;
       return true;
     });
     // 정확 일치만 적용했을 때 미발행 (수정 전 동작)
@@ -6098,8 +6100,11 @@ function rDash(){
         const ag = String(r.Agency||'').trim().toUpperCase();
         if(!tc || !ag) return false;
         // ★ FIX: BillingEntity가 DC가 아닌 운행(예: EG TRAVEL이 직접 발행)은 DC 미발행 대상 아님
-        const _be = (typeof _scheduleBillingMap !== 'undefined') ? _scheduleBillingMap[tc] : undefined;
-        if(_be !== undefined && typeof isBillingEntityDC === 'function' && !isBillingEntityDC(_be)) return false;
+        //   DR 자체 Billing_Entity를 우선 사용 (Schedule이 DC 기본값이어도 DR이 실제 발행 주체)
+        //   DR이 비어있으면 Schedule 맵으로 판단. 맵 키는 원본 대소문자라 원본 코드로도 조회.
+        const _drBE = String(r.Billing_Entity || r.BillingEntity || '').trim();
+        const _be = _drBE || ((typeof _scheduleBillingMap !== 'undefined') ? (_scheduleBillingMap[tc] !== undefined ? _scheduleBillingMap[tc] : _scheduleBillingMap[pickTourCode(r)]) : undefined);
+        if(_be !== undefined && _be !== '' && typeof isBillingEntityDC === 'function' && !isBillingEntityDC(_be)) return false;
         // 정확 일치 또는 정규화 일치면 발행된 것으로 간주
         if(issuedKeys.has(`${ag}|${tc}`)) return false;
         const nt = _normTC(tc);
