@@ -5392,6 +5392,7 @@ async function renderMissingPrices(){
       }
       var own = String(veh.Owner||'').trim();
       if(!own || DC_OWNERS.includes(own)) return;
+      if(typeof isPrivateNightOnly === 'function' && isPrivateNightOnly(r)) return; // 개인 야경 단독은 기본금 비대상
       var sc; try { sc = calcSubReport(r); } catch(e){ return; }
       if(!sc || !sc._subRateMissing) return;
       var sk = own+'|'+String(r.Attraction||'').trim()+'|'+(sc.capKey||'');
@@ -14179,6 +14180,17 @@ function _trailerDRtoTA(dr, sn){
   return dr===30?80:Math.round(dr*2.67);
 }
 
+// ★ 2026-12-30 개인 야경 단독 판정 — 계산·알림·SUB 동기화 공통 사용
+//   Night_Type이 private 계열이고 코스가 없을 때만 true (주간+야경 혼합 건의 주간 기본금 보호)
+//   개인 야경 단독은 서브 기본금 지급 비대상. 차주 납입금(Night_Owner)은 드라이버가 받은
+//   급여에서만 차감하면 되고 차주에게 따로 지급/적립하지 않음 (2026-12-30 운영자 확인)
+function isPrivateNightOnly(r){
+  if(!r) return false;
+  const nt = String(r.Night_Type||'').trim();
+  if(nt !== 'private_captain' && nt !== 'private_dg') return false;
+  return !String(r.Attraction||'').trim();
+}
+
 // 리포트 행 → { isSub, subOwner, rego, capKey, taAmount, subCost:{base,ot,hotel,dist,trailer,total}, drCost, profit }
 function calcSubReport(r, opts) {
   const rego = (r.Rego||'').trim();
@@ -14188,6 +14200,7 @@ function calcSubReport(r, opts) {
   const owner = (opts && opts.ownerOverride) ? String(opts.ownerOverride).trim() : (veh?.Owner||'').trim();
   const isSub = (opts && opts.ownerOverride) ? true : (!!rego && !!veh && !DC_OWNERS.includes(owner));
   const isPrivate = r.Private==='Y' || (r.Agency||'').toUpperCase()==='PRIVATE';
+  const _privNightOnly = isPrivateNightOnly(r);
   const capNum = parseInt((r.Seats||'25').replace(/[^0-9]/g,''))||25;
   const capKey = capNum>=50?'50':capNum>=40?'40':capNum>=25?'25':'21';
   const attraction = (r.Attraction||'').trim();
@@ -14197,6 +14210,12 @@ function calcSubReport(r, opts) {
   // ── TA 금액 (여행사 청구) ──
   const taAmount = calcAgencyTA(r);
 
+  if(_privNightOnly && isSub && !isPrivate) {
+    // 개인 야경 단독 + 서브 차량: 기본금 비대상(알림 제외). 납입금은 드라이버 급여 차감으로 종결
+    return { isSub: true, isPrivate, isPrivateNightOnly: true, subOwner: owner, rego, capKey, attraction, agency, driver,
+      taAmount: 0, subCost:{base:0,ot:0,hotel:0,dist:0,trailer:0,parking:0,early:0,meal:0,night:0,total:0},
+      drCost: parseFloat(r.DR_Cost)||0, profit: 0, _subRateMissing: false };
+  }
   if(!isSub || isPrivate) {
     const _drOv0 = _pxOvForReport('dr', r);   // ★ 2026-12-20 운행 금액 일회성 수정(기사)
     const drCost = _drOv0 !== null ? _drOv0 : (parseFloat(r.DR_Cost||r.SVC_Charge)||0);
@@ -20666,6 +20685,9 @@ async function _syncDailyReportSubToSubTxn(){
       const dateISO = parseToISO(r.Date||'');
       if(!dateISO) return;
 
+      // ★ 개인 야경 단독: 서브 기본금 비대상 — SUB_Txn 행 만들지 않음 (납입금은 드라이버 급여 차감으로 종결)
+      if(typeof isPrivateNightOnly === 'function' && isPrivateNightOnly(r)) return;
+
       // calcSubReport로 SUB 비용 계산
       let calc;
       try { calc = calcSubReport(r); } catch(e){
@@ -20754,7 +20776,7 @@ async function _syncDailyReportSubToSubTxn(){
     if(_diagSkipped.length > 0){
       console.log('[SUB Sync] skipped %d DR rows (진단용):', _diagSkipped.length, _diagSkipped);
     }
-    if(newTxns.length === 0) return;
+    if(newTxns.length === 0 && _schImportRowsToDelete.length === 0) return;
     console.log('[SUB Sync] DailyReport→SUB_Txn 자동 등록:', newTxns.length, '건', newTxns.map(t=>t.Description));
 
     // ★ 배치: Schedule Import 행 삭제 + DRSUB 추가를 단일 요청으로 처리.
