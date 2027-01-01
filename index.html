@@ -1085,7 +1085,7 @@ html,body{height:100%;height:100dvh;background:#f0f2f5;background:var(--bg);colo
               <div id="toll-hist" style="display:flex;flex-wrap:wrap;gap:5px;"></div>
             </div>
             <div id="toll-recent-wrap" style="display:none;margin-bottom:6px;">
-              <div style="font-size:11px;font-weight:700;color:#92400e;margin-bottom:4px;">⭐ 내가 자주 쓴 톨 (누르면 경로·금액 채움)</div>
+              <div style="font-size:11px;font-weight:700;color:#92400e;margin-bottom:4px;">⭐ 내가 자주 쓴 톨 — 같은 코스·출발지·도착지 (누르면 경로·금액 채움)</div>
               <div id="toll-recent" style="display:flex;flex-wrap:wrap;gap:5px;"></div>
             </div>
             <div style="font-size:11px;font-weight:700;color:#92400e;margin-bottom:4px;">🛣️ 톨 도로 (누를 때마다 추가)</div>
@@ -10172,12 +10172,13 @@ function _tollRemember(){
     const a = parseFloat(document.getElementById('f-toll')?.value||0) || 0;
     if (!d || a <= 0) return;
     const z = _tollRecentKey(), key = d.toLowerCase().replace(/\s+/g,' ');
+    const pl = _tollCurPlace();   // ★ 2027-01-02 코스·출발지·도착지도 기억
     const list = _tollRecentList();
-    const hit = list.find(x => x.k === key && x.z === z && Number(x.a) === a);
+    const hit = list.find(x => x.k === key && x.z === z && Number(x.a) === a && (x.at||'') === pl.at && (x.pk||'') === pl.pk && (x.dp||'') === pl.dp);
     if (hit) { hit.n = (Number(hit.n)||0) + 1; hit.t = Date.now(); hit.d = d; }
-    else list.push({k:key, d, a, z, n:1, t:Date.now()});
+    else list.push({k:key, d, a, z, at:pl.at, pk:pl.pk, dp:pl.dp, n:1, t:Date.now()});
     list.sort((x,y) => (y.n - x.n) || (y.t - x.t));
-    localStorage.setItem('dc_tollRecent', JSON.stringify(list.slice(0, 20)));
+    localStorage.setItem('dc_tollRecent', JSON.stringify(list.slice(0, 40)));
   } catch(e) {}
 }
 function _tollChipStyle(on){ return 'padding:6px 9px;border-radius:8px;border:1.5px solid '+(on?'#d97706':'#fcd34d')+';background:'+(on?'#fef3c7':'#fff')+';color:#78350f;font-size:12px;font-weight:700;cursor:pointer;font-family:sans-serif;'; }
@@ -10200,17 +10201,19 @@ function _renderTollQuick(){
   // 평소 톨 (이 코스·출발지)
   const hw = document.getElementById('toll-hist-wrap'), hEl = document.getElementById('toll-hist'), hT = document.getElementById('toll-hist-title');
   if (hw && hEl && hT) {
-    const g = _tollHistFor();
-    if (g && g.n >= 2) {
+    const g = _tollHistPick();
+    if (g && g.n >= (g.local ? 1 : 2)) {
       hw.style.display = '';
       const pct = Math.round(g.t / g.n * 100);
-      hT.innerHTML = '📊 이 일정 평소 톨 — '+(g.byHotel?'같은 코스·같은 출발지':'같은 코스')+' '+g.n+'회 중 <b>'+g.t+'회</b> 톨 사용 ('+pct+'%)'
-        + (pct >= 50 ? ' <span style="color:#b91c1c;">· 톨을 썼다면 꼭 입력하세요</span>' : '');
-      hEl.innerHTML = (g.c||[]).map((c,i) => '<button type="button" onclick="_tollUseHist('+i+')" style="'+_tollChipStyle(false)+'">'+(c[0]?esc(c[0]):'경로 미기재')+' <span style="font-weight:500;">$'+c[1]+' · '+c[2]+'회</span></button>').join('');
+      const cut = v => { v = String(v); return v.length > 42 ? v.slice(0, 40) + '…' : v; };
+      hT.innerHTML = '📊 이 일정 평소 톨 — '+g.label+' '+g.n+'회 중 <b>'+g.t+'회</b> 톨 사용 ('+pct+'%)'
+        + (pct >= 50 ? ' <span style="color:#b91c1c;">· 톨을 썼다면 꼭 입력하세요</span>' : '')
+        + (g.oldAmt ? '<div style="font-weight:500;color:#b45309;margin-top:2px;">※ 🕘 금액은 요금 인상 전 지난 운행 금액일 수 있어요 — 누른 뒤 실제 금액으로 고쳐 주세요</div>' : '');
+      hEl.innerHTML = (g.c||[]).map((c,i) => '<button type="button" onclick="_tollUseHist('+i+')" style="'+_tollChipStyle(false)+'">'+(c[0]?esc(cut(c[0])):'경로 미기재')+' <span style="font-weight:500;">'+(c[4]?'🕘':'')+'$'+c[1]+' · '+c[2]+'회</span></button>').join('')
+        + (!g.t ? '<span style="font-size:11px;color:#92400e;">이 일정은 지난 운행에서 톨을 거의 쓰지 않았어요</span>' : '');
     } else hw.style.display = 'none';
   }
-  const z = _tollRecentKey();
-  const rec = _tollRecentList().filter(x => x.z === z).slice(0, 6);
+  const rec = _tollRecentMatch().slice(0, 6);
   const wrap = document.getElementById('toll-recent-wrap'), recEl = document.getElementById('toll-recent');
   if (wrap && recEl) {
     wrap.style.display = rec.length ? '' : 'none';
@@ -10241,13 +10244,122 @@ function _tollHistFor(){
   return g ? Object.assign({byHotel: g === gH}, g) : null;
 }
 function _tollUseHist(i){
-  const g = _tollHistFor(); const c = g && g.c && g.c[i]; if (!c) return;
+  const g = _tollHistPick(); const c = g && g.c && g.c[i]; if (!c) return;
   const dEl = document.getElementById('f-toll-detail'), aEl = document.getElementById('f-toll');
   if (aEl) aEl.value = c[1];
-  if (dEl && c[0]) dEl.value = c[0];
+  if (dEl && c[0]) dEl.value = c[3] || c[0];
   _tollAfterChange();
 }
-document.addEventListener('change', e => { const id = e.target && e.target.id; if (id === 'dr-attraction' || id === 'dr-pickup' || id === 'dr-rego') { try { _renderTollQuick(); } catch(err) {} } });
+// ═══ ★ 2027-01-02 같은 코스·출발지·도착지 지난 운행 톨 (회사 전체 Daily_Report, 드라이버 앱 캐시 fetchDRCache 재사용) ═══
+//   · 비교: 코스 + 출발지 + 도착지 + 차량 크기(21·25 / 40·50) + 트레일러 여부, 최근 365일
+//   · 같은 3가지가 2회 미만이면 → 코스 + 출발지(또는 도착지) 하나만 같은 운행 → 그래도 없으면 기존 서버 통계(코스·출발지 / 코스)
+//   · 경로 이름이 모두 M_Tolls(톨 도로 버튼)에 있으면 지금 요금표 금액으로 다시 계산, 아니면 지난 금액(🕘) 그대로
+function _tollPlaceNorm(v){
+  let x = String(v||'').trim(); if (!x || x.indexOf('1899') >= 0) return '';
+  x = x.toLowerCase().replace(/\s+/g,' ');
+  if (/airport|공항/.test(x)) return 'airport';   // 'AIRPORT', 'Sydney Airport T1' 등은 같은 곳으로 (…APT 호텔은 제외)
+  return x;
+}
+function _tollCurPlace(){
+  const nz = v => String(v||'').trim().toLowerCase().replace(/\s+/g,' ');
+  return { at: nz(document.getElementById('dr-attraction')?.value), pk: _tollPlaceNorm(document.getElementById('dr-pickup')?.value), dp: _tollPlaceNorm(document.getElementById('dr-dropoff')?.value) };
+}
+function _tollRowSize(r){
+  const rg = String(r.Rego||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+  if (rg && _TOLL_FORCE_LARGE.indexOf(rg) >= 0) return 'L';
+  const v = rg ? (MASTER.vehicles||[]).find(x => String(x.Rego||'').toUpperCase().replace(/[^A-Z0-9]/g,'') === rg) : null;
+  const fixed = parseInt(String((v && v.Driver_Pay_Seats) || '').replace(/[^0-9]/g,'')) || 0;
+  const cap = parseInt(String((v && (v.Capacity || v.Seats)) || '').replace(/[^0-9]/g,'')) || 0;
+  const n = fixed || cap || parseInt(String(r.Seats||'').replace(/[^0-9]/g,'')) || 0;
+  return n >= 26 ? 'L' : 'S';   // getSeatsFromShift 규칙과 같게 (26석 이상 → 40S)
+}
+function _tollRouteKey(d){ return String(d||'').toLowerCase().replace(/[\r\n;]+/g, ',').replace(/\s+/g,'').replace(/,+/g, ',').replace(/^,|,$/g, ''); }
+// 경로의 톨 이름이 모두 지금 M_Tolls에 있으면 현재 요금 합계, 아니면 0
+function _tollCurAmt(d){
+  const parts = String(d||'').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+  if (!parts.length) return 0;
+  const roads = _tollRoads(); let sum = 0;
+  for (const p of parts) { const r = roads.find(x => x.name.toLowerCase() === p); if (!r || !(r.amt > 0)) return 0; sum += r.amt; }
+  return Math.round(sum * 100) / 100;
+}
+// NSW 톨은 보통 1월 1일·7월 1일에 오름 → 가장 최근 인상일 (이전 금액이면 🕘 표시)
+function _tollFareSince(){ const d = new Date(); return d.getFullYear() + (d.getMonth() >= 6 ? '-07-01' : '-01-01'); }
+let _tollDRLoading = false;
+function _tollDRRows(){
+  const fresh = (typeof _drReportsCache !== 'undefined') && _drReportsCache && (Date.now() - (_drCacheTime||0) < DR_CACHE_TTL);
+  if (!fresh && !_tollDRLoading && typeof fetchDRCache === 'function') {
+    _tollDRLoading = true;
+    fetchDRCache().then(() => { _tollMatchMemo = null; try { _renderTollQuick(); } catch(e) {} }).catch(() => {}).finally(() => { _tollDRLoading = false; });
+  }
+  return (typeof _drReportsCache !== 'undefined' && _drReportsCache) ? _drReportsCache : [];
+}
+let _tollMatchMemo = null;
+function _tollMatchFor(){
+  const rows = _tollDRRows(); if (!rows.length) return null;
+  const pl = _tollCurPlace(); if (!pl.at || (!pl.pk && !pl.dp)) return null;
+  const z = _tollSize(), trl = _tollHasTrailer();
+  const memoKey = [rows.length, _drCacheTime, pl.at, pl.pk, pl.dp, z, trl, (MASTER.tolls||[]).length].join('|');
+  if (_tollMatchMemo && _tollMatchMemo.k === memoKey) return _tollMatchMemo.v;
+  const since = toLocalISO(new Date(Date.now() - 365*86400e3));
+  const nz = v => String(v||'').trim().toLowerCase().replace(/\s+/g,' ');
+  const base = rows.filter(r => {
+    const iso = r._isoDate || parseToISO(r.Date||'') || '';
+    if (iso && iso < since) return false;
+    if (nz(r.Attraction) !== pl.at) return false;
+    if (_tollRowSize(r) !== z) return false;
+    if (((parseFloat(r.Trailer)||0) > 0) !== trl) return false;
+    return true;
+  });
+  const tiers = [];
+  if (pl.pk && pl.dp) tiers.push({label:'같은 코스·출발지·도착지', f: r => _tollPlaceNorm(r.Pickup) === pl.pk && _tollPlaceNorm(r.Dropoff) === pl.dp});
+  if (pl.pk) tiers.push({label:'같은 코스·출발지 (도착지는 다름)', f: r => _tollPlaceNorm(r.Pickup) === pl.pk});
+  if (pl.dp) tiers.push({label:'같은 코스·도착지 (출발지는 다름)', f: r => _tollPlaceNorm(r.Dropoff) === pl.dp});
+  let out = null;
+  for (const tr of tiers) {
+    const m = base.filter(tr.f);
+    if (m.length < 2 && !m.some(r => (parseFloat(r.Toll)||0) > 0)) continue;
+    const grp = {};
+    let t = 0;
+    m.forEach(r => {
+      const a = Math.round((parseFloat(r.Toll)||0) * 100) / 100; if (!(a > 0)) return;
+      t++;
+      const d = String(r.Toll_Detail||'').trim();
+      const k = _tollRouteKey(d) + '|' + a;
+      const iso = r._isoDate || parseToISO(r.Date||'') || '';
+      const gg = grp[k] || (grp[k] = {d, a, n:0, last:''});
+      gg.n++; if (iso >= gg.last) { gg.last = iso; gg.d = d; }
+    });
+    // 같은 경로(금액만 다름)는 합쳐서 가장 최근 금액으로 — 요금 인상 전후가 따로 나오지 않게
+    const byRoute = {};
+    Object.keys(grp).forEach(k => { const x = grp[k], rk = _tollRouteKey(x.d) || ('$' + x.a);
+      const y = byRoute[rk]; if (!y) byRoute[rk] = Object.assign({}, x);
+      else { y.n += x.n; if (x.last >= y.last) { y.last = x.last; y.a = x.a; y.d = x.d; } } });
+    let oldAmt = false;
+    const c = Object.keys(byRoute).map(k => byRoute[k]).sort((x,y) => (y.n - x.n) || (y.last > x.last ? 1 : -1)).slice(0, 5).map(x => {
+      const full = x.d.replace(/\s*[\r\n]+\s*/g, ', ');
+      const cur = _tollCurAmt(full);
+      const old = !cur && x.last < _tollFareSince();
+      if (old) oldAmt = true;
+      return [full, cur || x.a, x.n, full, old];
+    });
+    out = {label: tr.label, n: m.length, t, c, oldAmt, local: true};
+    break;
+  }
+  _tollMatchMemo = {k: memoKey, v: out};
+  return out;
+}
+// 📊 칸에 보여 줄 것: 같은 코스·출발지·도착지 지난 운행 → 없으면 기존 서버 통계
+function _tollHistPick(){
+  const m = _tollMatchFor(); if (m) return m;
+  const g = _tollHistFor(); if (!g) return null;
+  return Object.assign({}, g, {label: g.byHotel ? '같은 코스·같은 출발지' : '같은 코스', c: (g.c||[]).map(c => { const cur = _tollCurAmt(c[0]); return [c[0], cur || c[1], c[2], c[0], !cur]; }), oldAmt: (g.c||[]).some(c => !_tollCurAmt(c[0]))});
+}
+// ⭐ 이 폰 기억: 차량 크기·트레일러 + 코스·출발지·도착지가 같은 것만
+function _tollRecentMatch(){
+  const z = _tollRecentKey(), pl = _tollCurPlace();
+  return _tollRecentList().filter(x => x.z === z && x.at && x.at === pl.at && (x.pk||'') === pl.pk && (x.dp||'') === pl.dp);
+}
+document.addEventListener('change', e => { const id = e.target && e.target.id; if (id === 'dr-attraction' || id === 'dr-pickup' || id === 'dr-dropoff' || id === 'dr-rego') { try { _renderTollQuick(); } catch(err) {} } });
 document.addEventListener('focusin', e => { const id = e.target && e.target.id; if (id === 'f-toll' || id === 'f-toll-detail') { try { _renderTollQuick(); } catch(err) {} } });
 
 let _tollNBMode = false;
@@ -10272,7 +10384,7 @@ function _tollAddRoad(i){
   _tollAfterChange();
 }
 function _tollUseRecent(i){
-  const x = _tollRecentList().filter(y => y.z === _tollRecentKey())[i]; if (!x) return;
+  const x = _tollRecentMatch()[i]; if (!x) return;
   const dEl = document.getElementById('f-toll-detail'), aEl = document.getElementById('f-toll');
   if (dEl) dEl.value = x.d;
   if (aEl) aEl.value = x.a;
